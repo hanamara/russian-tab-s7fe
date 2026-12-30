@@ -21,15 +21,30 @@ export function detectMessageLanguage(text: string): MessageLang {
   return 'en';
 }
 
+export function hasCompleteTriTranslation(tr?: TriTranslation): boolean {
+  if (!tr) return false;
+  return Boolean(tr.ko?.trim() && tr.ru?.trim() && tr.en?.trim());
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 9000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function translatePairGoogle(
   text: string,
-  source: MessageLang,
+  source: MessageLang | 'auto',
   target: MessageLang
 ): Promise<string> {
   const url =
     `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${source}&tl=${target}&dt=t&q=` +
     encodeURIComponent(text);
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url);
   if (!res.ok) throw new Error(`Google translate HTTP ${res.status}`);
   const data = (await res.json()) as unknown[];
   const segments = data[0];
@@ -47,7 +62,7 @@ async function translatePairMyMemory(
 ): Promise<string> {
   const url =
     `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${source}|${target}`;
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url);
   if (!res.ok) throw new Error(`MyMemory HTTP ${res.status}`);
   const data = (await res.json()) as { responseData?: { translatedText?: string } };
   const out = data.responseData?.translatedText?.trim();
@@ -62,13 +77,21 @@ async function translateSinglePair(
 ): Promise<string> {
   if (source === target || !text.trim()) return text.trim();
   try {
-    return await translatePairGoogle(text, source, target);
+    const g = await translatePairGoogle(text, source, target);
+    if (g) return g;
   } catch {
-    try {
-      return await translatePairMyMemory(text, source, target);
-    } catch {
-      return '';
-    }
+    // try auto-detect source on Google
+  }
+  try {
+    const gAuto = await translatePairGoogle(text, 'auto', target);
+    if (gAuto) return gAuto;
+  } catch {
+    // fall back to MyMemory
+  }
+  try {
+    return await translatePairMyMemory(text, source, target);
+  } catch {
+    return '';
   }
 }
 
@@ -88,9 +111,15 @@ export async function translateToTriLanguages(
   }
 
   const [ko, ru, en] = await Promise.all([
-    detectedLang === 'ko' ? Promise.resolve(trimmed) : translateSinglePair(trimmed, detectedLang, 'ko'),
-    detectedLang === 'ru' ? Promise.resolve(trimmed) : translateSinglePair(trimmed, detectedLang, 'ru'),
-    detectedLang === 'en' ? Promise.resolve(trimmed) : translateSinglePair(trimmed, detectedLang, 'en'),
+    detectedLang === 'ko'
+      ? Promise.resolve(trimmed)
+      : translateSinglePair(trimmed, detectedLang, 'ko'),
+    detectedLang === 'ru'
+      ? Promise.resolve(trimmed)
+      : translateSinglePair(trimmed, detectedLang, 'ru'),
+    detectedLang === 'en'
+      ? Promise.resolve(trimmed)
+      : translateSinglePair(trimmed, detectedLang, 'en'),
   ]);
 
   return {

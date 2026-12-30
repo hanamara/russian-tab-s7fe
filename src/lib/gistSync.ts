@@ -23,6 +23,12 @@ export interface SyncedVocabSummary {
   deckId: string;
   stressed: string;
   meaning: string;
+  pronunciation?: string;
+  gender?: Gender;
+  pos?: PartOfSpeech;
+  note?: string;
+  exampleRu?: string;
+  exampleKo?: string;
   addedBy?: 'builtin' | 'student' | 'teacher';
   masteryStep: MasteryStep;
   state: number;
@@ -417,7 +423,8 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
   for (const m of localMessages) mergedMap.set(m.id, m);
 
   for (const rm of remote.conversations.messages ?? []) {
-    if (!mergedMap.has(rm.id)) {
+    const existing = mergedMap.get(rm.id);
+    if (!existing) {
       mergedMap.set(rm.id, rm);
       await db.threadMessages.put(rm);
       if (rm.author === 'teacher') {
@@ -434,6 +441,13 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
           read: false,
         });
       }
+    } else if (
+      (rm.updatedAt && (!existing.updatedAt || rm.updatedAt > existing.updatedAt)) ||
+      (rm.text && !existing.text) ||
+      (rm.translations && !existing.translations)
+    ) {
+      mergedMap.set(rm.id, rm);
+      await db.threadMessages.put(rm);
     }
   }
 
@@ -461,6 +475,12 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
       deckId: v.deckId,
       stressed: v.stressed,
       meaning: v.meaning,
+      pronunciation: v.pronunciation,
+      gender: v.gender,
+      pos: v.pos,
+      note: v.note,
+      exampleRu: v.exampleRu,
+      exampleKo: v.exampleKo,
       addedBy: v.addedBy,
       masteryStep: v.masteryStep ?? 1,
       state: v.card.state,

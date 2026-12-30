@@ -54,6 +54,7 @@ import { sortVocabShortestFirst } from '../lib/wordOrder';
 import { AnkiMasteryBar } from '../components/AnkiMasteryBar';
 import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
+import { ThreadContextCard } from '../components/ThreadContextCard';
 
 interface TeacherDashboardProps {
   settings: AppSettings;
@@ -197,6 +198,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           deckId: v.deckId,
           stressed: v.stressed,
           meaning: v.meaning,
+          pronunciation: v.pronunciation,
+          gender: v.gender,
+          pos: v.pos,
+          note: v.note,
+          exampleRu: v.exampleRu,
+          exampleKo: v.exampleKo,
           addedBy: v.addedBy,
           masteryStep: v.masteryStep ?? 1,
           state: v.card.state,
@@ -465,6 +472,24 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     );
   };
 
+  const handleSaveLetterAudio = async (letterId: string, audioDataUrl: string) => {
+    if (!gistState) return;
+    const now = new Date().toISOString();
+    const nextPack: TeacherPackPayload = {
+      ...gistState.teacherPack,
+      letterAudio: {
+        ...gistState.teacherPack.letterAudio,
+        [letterId]: { audioDataUrl, updatedAt: now },
+      },
+      updatedAt: now,
+    };
+    await commitTeacherPack(
+      nextPack,
+      '알파벳 원어민 발음이 저장되었습니다!',
+      'Озвучка буквы сохранена и отправлена ученику!'
+    );
+  };
+
   const handleAddTeacherWord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gistState || !newWord.stressed.trim() || !newWord.meaning.trim()) return;
@@ -596,6 +621,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         targetId: string;
         targetLabel: string;
         count: number;
+        hasVoice: boolean;
         lastAt: string;
         lastPreview: string;
       }
@@ -614,11 +640,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           targetId: m.targetId,
           targetLabel: m.targetLabel || m.targetId,
           count: 1,
+          hasVoice: Boolean(m.audioDataUrl),
           lastAt: m.createdAt,
           lastPreview: preview,
         });
       } else {
         existing.count += 1;
+        if (m.audioDataUrl) existing.hasVoice = true;
         if (m.createdAt > existing.lastAt) {
           existing.lastAt = m.createdAt;
           existing.lastPreview = preview;
@@ -696,6 +724,35 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const submissions = gistState?.handwriting.submissions ?? [];
   const selectedSpecimenLetter =
     CYRILLIC_ALPHABET.find((l) => l.id === specimenLetterId) ?? CYRILLIC_ALPHABET[0];
+
+  const renderThreadContext = (targetType: 'letter' | 'word', targetId: string) => {
+    if (!gistState) return undefined;
+    return (
+      <ThreadContextCard
+        targetType={targetType}
+        targetId={targetId}
+        lang={lang}
+        gistState={gistState}
+        recordingTarget={recordingTarget}
+        onToggleRecordWordAudio={(wordId) =>
+          void toggleRecording(`inbox-word-${wordId}`, (url) =>
+            void handleSaveWordAudio(wordId, url)
+          )
+        }
+        onToggleRecordLetterAudio={(letterId) =>
+          void toggleRecording(`inbox-letter-${letterId}`, (url) =>
+            void handleSaveLetterAudio(letterId, url)
+          )
+        }
+        onJumpToLetterSpecimen={(letterId) => {
+          setSpecimenLetterId(letterId);
+          setSpecimenComment(gistState.teacherPack.letterSpecimens?.[letterId]?.comment ?? '');
+          setActiveThread(null);
+          setActiveTab('handwriting');
+        }}
+      />
+    );
+  };
 
   return (
     <div className="min-h-screen w-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col">
@@ -1422,6 +1479,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               ) : (
                 inboxThreads.map((th) => {
                   const active = (selectedInboxKey ?? inboxThreads[0]?.key) === th.key;
+                  const hasHw =
+                    th.targetType === 'letter' &&
+                    submissions.some((s) => s.letterId === th.targetId);
                   return (
                     <button
                       key={th.key}
@@ -1438,13 +1498,27 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                           {th.targetType === 'letter' ? '🔤 ' : '📖 '}
                           {th.targetLabel}
                         </span>
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-bold shrink-0">
                           {th.count}
                         </span>
                       </div>
                       <div className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-1">
                         {th.lastPreview}
                       </div>
+                      {(hasHw || th.hasVoice) && (
+                        <div className="flex items-center gap-1.5 mt-1.5 text-[10px]">
+                          {hasHw && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 font-semibold">
+                              ✍️ {lang === 'ru' ? 'Есть пропись' : '필기 포함'}
+                            </span>
+                          )}
+                          {th.hasVoice && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">
+                              🎙 {lang === 'ru' ? 'Голос' : '음성 편지'}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </button>
                   );
                 })
@@ -1468,6 +1542,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   <LetterThreadPanel
                     open
                     inline
+                    contextSlot={renderThreadContext(current.targetType, current.targetId)}
                     targetType={current.targetType}
                     targetId={current.targetId}
                     targetLabel={current.targetLabel}
@@ -1517,6 +1592,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       <LetterThreadPanel
         open={activeThread !== null}
         onClose={() => setActiveThread(null)}
+        contextSlot={
+          activeThread ? renderThreadContext(activeThread.targetType, activeThread.targetId) : undefined
+        }
         targetType={activeThread?.targetType ?? 'word'}
         targetId={activeThread?.targetId ?? ''}
         targetLabel={activeThread?.targetLabel ?? ''}

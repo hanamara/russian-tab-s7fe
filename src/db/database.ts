@@ -78,6 +78,7 @@ export interface ThreadMessage {
   detectedLang: MessageLang;
   translations?: TriTranslation;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AppNotification {

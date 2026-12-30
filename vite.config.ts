@@ -9,6 +9,9 @@ const BASE_PATH = process.env.VITE_BASE_PATH ?? '/';
 
 export default defineConfig({
   base: BASE_PATH,
+  worker: {
+    format: 'es',
+  },
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
     __BUILD_TIME__: JSON.stringify(BUILD_TIME),
@@ -47,6 +50,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globIgnores: ['**/*.wasm', '**/*.onnx', '**/whisperWorker*.js'],
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,

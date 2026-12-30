@@ -2,8 +2,17 @@ import { normalizeRussianInput } from './stress';
 import { speakRussian } from './tts';
 
 /**
- * Compact browser microphone recorder for native Russian voice clips & student shadowing.
- * Uses low-bitrate opus/webm (or mp4 fallback) so 2-3s clips are ~8-20KB as base64 data URLs.
+ * Detects Android mobile browsers (such as Galaxy Tab S7 FE Chrome / WebAPK)
+ * where Android Audio HAL prevents getUserMedia + webkitSpeechRecognition from sharing the mic.
+ */
+export function isAndroidDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android/i.test(navigator.userAgent);
+}
+
+/**
+ * Compact browser microphone recorder for native Russian voice clips & voice letters.
+ * Uses low-bitrate opus/webm (or mp4 fallback) so 2-6s clips stay compact as base64 data URLs.
  */
 export interface ActiveRecorder {
   stop: () => Promise<string>;
@@ -66,6 +75,51 @@ export async function startVoiceRecording(): Promise<ActiveRecorder> {
       cleanup();
     },
   };
+}
+
+/**
+ * Decodes any recorded audio data URL (webm/opus, mp4, wav, ogg) into 16kHz mono PCM Float32Array
+ * suitable for on-device Whisper speech-to-text inference.
+ */
+export async function decodeAudioDataUrlTo16kMono(dataUrl: string): Promise<Float32Array> {
+  const response = await fetch(dataUrl);
+  const arrayBuffer = await response.arrayBuffer();
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+  const audioCtx = new AudioCtx({ sampleRate: 16000 });
+  try {
+    const decoded = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+    const length = decoded.length;
+    const mono = new Float32Array(length);
+    const chCount = decoded.numberOfChannels;
+
+    for (let c = 0; c < chCount; c++) {
+      const data = decoded.getChannelData(c);
+      for (let i = 0; i < length; i++) {
+        mono[i] += data[i] / chCount;
+      }
+    }
+
+    if (decoded.sampleRate !== 16000) {
+      const duration = decoded.duration || length / decoded.sampleRate;
+      const targetLen = Math.max(1, Math.ceil(duration * 16000));
+      const offline = new OfflineAudioContext(1, targetLen, 16000);
+      const buf = offline.createBuffer(1, length, decoded.sampleRate);
+      buf.copyToChannel(mono, 0);
+      const src = offline.createBufferSource();
+      src.buffer = buf;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      return rendered.getChannelData(0).slice();
+    }
+
+    return mono;
+  } finally {
+    void audioCtx.close();
+  }
 }
 
 let activeAudioElement: HTMLAudioElement | null = null;
@@ -133,7 +187,7 @@ export interface SpeechCheckResult {
 }
 
 /**
- * Runs one-shot Russian speech recognition (Chrome Android / Desktop) to evaluate Step 2 pronunciation.
+ * Runs one-shot Russian speech recognition (Chrome Android / Desktop) to evaluate pronunciation.
  */
 export function startRussianSpeechCheck(
   expectedWord: string,
@@ -197,67 +251,138 @@ export function startRussianSpeechCheck(
   };
 }
 
+export interface VoiceTranscriptionSession {
+  supported: boolean;
+  stop: () => Promise<string>;
+}
+
 /**
- * Multi-language live speech-to-text transcription for voice letters & comments.
- * Supports Korean ('ko-KR'), Russian ('ru-RU'), and English ('en-US').
+ * Multi-language live speech-to-text transcription (Korean / Russian / English).
+ * Handles Android Chrome's continuous-mode duplicate-result quirk cleanly and flushes
+ * the final transcript on stop() before resolving.
  */
 export function startVoiceTranscription(
   speechLang: 'ko-KR' | 'ru-RU' | 'en-US',
-  onTranscriptUpdate: (fullText: string) => void
-): { stop: () => void; supported: boolean } {
+  onTranscriptUpdate: (fullText: string) => void,
+  onError?: (errorCode: string) => void
+): VoiceTranscriptionSession {
   const w = window as unknown as {
     SpeechRecognition?: new () => ContinuousSpeechRecognitionLike;
     webkitSpeechRecognition?: new () => ContinuousSpeechRecognitionLike;
   };
   const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
   if (!Ctor) {
-    return { stop: () => {}, supported: false };
+    return { supported: false, stop: async () => '' };
   }
 
+  const android = isAndroidDevice();
   const recognition = new Ctor();
   recognition.lang = speechLang;
-  recognition.continuous = true;
+  // On Android Chrome, continuous=true causes duplicate emissions; use false + safe auto-restart.
+  recognition.continuous = !android;
   recognition.interimResults = true;
 
+  let stoppedByUser = false;
+  let fatalError = false;
   let finalized = '';
+  let lastFinalChunk = '';
+  let latestCombined = '';
+  let endResolver: ((text: string) => void) | null = null;
 
   recognition.onresult = (event: ContinuousSpeechEventLike) => {
     let interim = '';
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const res = event.results[i];
-      const text = res[0]?.transcript ?? '';
+      const alt = res[0];
+      const rawText = (alt?.transcript ?? '').trim();
+      if (!rawText) continue;
+
       if (res.isFinal) {
-        finalized += (finalized ? ' ' : '') + text.trim();
+        if (rawText === lastFinalChunk) continue;
+        lastFinalChunk = rawText;
+        finalized = finalized ? `${finalized} ${rawText}` : rawText;
       } else {
-        interim += text;
+        interim = interim ? `${interim} ${rawText}` : rawText;
       }
     }
-    const combined = `${finalized}${interim ? (finalized ? ' ' : '') + interim.trim() : ''}`.trim();
+    const combined = `${finalized}${interim ? (finalized ? ' ' : '') + interim : ''}`.trim();
     if (combined) {
+      latestCombined = combined;
       onTranscriptUpdate(combined);
     }
   };
 
-  recognition.onerror = () => {
-    // Keep audio recording intact even if speech recognition fails or is offline
+  recognition.onerror = (evt: SpeechErrorEventLike) => {
+    const code = evt?.error ?? 'unknown';
+    if (
+      code === 'audio-capture' ||
+      code === 'not-allowed' ||
+      code === 'service-not-allowed' ||
+      code === 'network' ||
+      code === 'aborted'
+    ) {
+      fatalError = true;
+    }
+    onError?.(code);
+  };
+
+  recognition.onend = () => {
+    if (!stoppedByUser && !fatalError && android) {
+      // Seamlessly continue listening on Android until the user taps Stop
+      try {
+        recognition.start();
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    if (endResolver) {
+      const fn = endResolver;
+      endResolver = null;
+      fn(latestCombined || finalized);
+    }
   };
 
   try {
     recognition.start();
   } catch {
-    // ignore
+    fatalError = true;
+    onError?.('start-failed');
   }
 
   return {
     supported: true,
-    stop: () => {
-      try {
-        recognition.stop();
-      } catch {
-        // ignore
-      }
-    },
+    stop: () =>
+      new Promise<string>((resolve) => {
+        stoppedByUser = true;
+        if (fatalError) {
+          resolve(latestCombined || finalized);
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          if (endResolver) {
+            const fn = endResolver;
+            endResolver = null;
+            fn(latestCombined || finalized);
+          }
+        }, 700);
+        endResolver = (txt) => {
+          window.clearTimeout(timer);
+          resolve(txt);
+        };
+        try {
+          recognition.stop();
+        } catch {
+          window.clearTimeout(timer);
+          endResolver = null;
+          resolve(latestCombined || finalized);
+        }
+      }),
   };
+}
+
+interface SpeechErrorEventLike {
+  error?: string;
 }
 
 interface SpeechRecognitionLike {
@@ -265,7 +390,7 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((e: unknown) => void) | null;
+  onerror: ((e: SpeechErrorEventLike) => void) | null;
   start: () => void;
   stop: () => void;
 }
@@ -275,7 +400,8 @@ interface ContinuousSpeechRecognitionLike {
   continuous: boolean;
   interimResults: boolean;
   onresult: ((e: ContinuousSpeechEventLike) => void) | null;
-  onerror: ((e: unknown) => void) | null;
+  onerror: ((e: SpeechErrorEventLike) => void) | null;
+  onend: (() => void) | null;
   start: () => void;
   stop: () => void;
 }
@@ -286,5 +412,5 @@ interface SpeechRecognitionEventLike {
 
 interface ContinuousSpeechEventLike {
   resultIndex: number;
-  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
+  results: ArrayLike<ArrayLike<{ transcript: string; confidence?: number }> & { isFinal: boolean }>;
 }

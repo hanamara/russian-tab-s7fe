@@ -1,12 +1,15 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CornerDownRight,
+  Edit3,
   Loader2,
   Mail,
   Mic,
   RefreshCw,
   Reply,
   Send,
+  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -15,21 +18,31 @@ import {
 import { db, type ThreadMessage } from '../db/database';
 import type { AppLanguage } from '../i18n/translations';
 import {
+  isAndroidDevice,
   playAudioDataUrl,
   startVoiceRecording,
   startVoiceTranscription,
   type ActiveRecorder,
+  type VoiceTranscriptionSession,
 } from '../lib/audio';
 import {
+  hasCompleteTriTranslation,
   translateToTriLanguages,
   type MessageLang,
+  type TriTranslation,
 } from '../lib/translate';
+import {
+  transcribeAudioDataUrl,
+  type WhisperProgress,
+} from '../lib/whisperTranscriber';
 
 interface LetterThreadPanelProps {
   open: boolean;
   onClose?: () => void;
   /** If true, renders inline instead of a slide-over drawer */
   inline?: boolean;
+  /** Optional rich context card (alphabet handwriting / word example & audio) rendered above messages */
+  contextSlot?: React.ReactNode;
   targetType: 'letter' | 'word';
   targetId: string;
   targetLabel: string;
@@ -39,7 +52,10 @@ interface LetterThreadPanelProps {
   onMessageSaved?: (saved: ThreadMessage) => void;
 }
 
-const LANG_META: Record<MessageLang, { flag: string; label: string; stt: 'ko-KR' | 'ru-RU' | 'en-US' }> = {
+const LANG_META: Record<
+  MessageLang,
+  { flag: string; label: string; stt: 'ko-KR' | 'ru-RU' | 'en-US' }
+> = {
   ko: { flag: '🇰🇷', label: '한국어', stt: 'ko-KR' },
   ru: { flag: '🇷🇺', label: 'Русский', stt: 'ru-RU' },
   en: { flag: '🇬🇧', label: 'English', stt: 'en-US' },
@@ -49,6 +65,7 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
   open,
   onClose,
   inline = false,
+  contextSlot,
   targetType,
   targetId,
   targetLabel,
@@ -59,18 +76,33 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
 }) => {
   const [draftText, setDraftText] = useState('');
   const [draftAudio, setDraftAudio] = useState<string | undefined>(undefined);
+  const [draftPreviewTr, setDraftPreviewTr] = useState<TriTranslation | null>(null);
   const [replyingTo, setReplyingTo] = useState<ThreadMessage | null>(null);
   const [speakLang, setSpeakLang] = useState<MessageLang>(
     authorRole === 'teacher' ? 'ru' : 'ko'
   );
-  const [isRecording, setIsRecording] = useState(false);
-  const [sttUnsupportedNote, setSttUnsupportedNote] = useState(false);
-  const [sending, setSending] = useState(false);
+
+  // Voice recording & dictation states
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [isDictating, setIsDictating] = useState(false);
+  const [analyzingDraft, setAnalyzingDraft] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState<WhisperProgress | null>(null);
+
+  // Per-message action states (analyze existing voice letter / edit / retranslate)
+  const [analyzingMsgId, setAnalyzingMsgId] = useState<string | null>(null);
+  const [msgAnalysisProgress, setMsgAnalysisProgress] = useState<WhisperProgress | null>(null);
   const [retranslatingId, setRetranslatingId] = useState<string | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraftText, setEditDraftText] = useState('');
+
+  const [sending, setSending] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const recorderRef = useRef<ActiveRecorder | null>(null);
-  const sttRef = useRef<{ stop: () => void; supported: boolean } | null>(null);
+  const sttRef = useRef<VoiceTranscriptionSession | null>(null);
+  const sttErroredRef = useRef(false);
+  const activeAnalysisPromiseRef = useRef<Promise<string> | null>(null);
 
   const threadMessages = useMemo(
     () =>
@@ -80,7 +112,7 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
     [messages, targetType, targetId]
   );
 
-  // Build parent -> replies tree ("코멘트의 코멘트"!)
+  // Build parent -> replies tree ("코멘트의 코멘트")
   const { rootMessages, repliesByParent } = useMemo(() => {
     const idSet = new Set(threadMessages.map((m) => m.id));
     const roots: ThreadMessage[] = [];
@@ -100,16 +132,129 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
 
   if (!open) return null;
 
+  const formatProgressLabel = (p: WhisperProgress | null) => {
+    if (!p) {
+      return uiLang === 'ru' ? 'Анализ голоса...' : '녹음본 분석 준비 중...';
+    }
+    if (p.phase === 'decoding') {
+      return uiLang === 'ru' ? 'Чтение аудио...' : '녹음 파일 읽는 중...';
+    }
+    if (p.phase === 'downloading') {
+      return uiLang === 'ru'
+        ? `Загрузка AI-модели речи (1 раз)... ${p.progress}%`
+        : `AI 음성인식 모델 준비 중 (최초 1회만 다운로드)... ${p.progress}%`;
+    }
+    return uiLang === 'ru'
+      ? 'AI переводит речь в текст...'
+      : 'AI가 녹음본을 글자로 분석하고 있어요...';
+  };
+
+  /**
+   * Runs on-device Whisper speech-to-text on a recorded audio clip,
+   * populates draftText, and generates an instant 3-language preview.
+   */
+  const runDraftWhisperAnalysis = (
+    audioUrl: string,
+    langCode: MessageLang,
+    basePrefix: string
+  ): Promise<string> => {
+    setAnalyzingDraft(true);
+    setAnalysisProgress({ phase: 'decoding', progress: 0 });
+    setErrorMsg(null);
+
+    const job = (async () => {
+      try {
+        const recognized = await transcribeAudioDataUrl(audioUrl, langCode, (p) => {
+          setAnalysisProgress(p);
+        });
+        const merged = recognized
+          ? basePrefix
+            ? `${basePrefix} ${recognized}`
+            : recognized
+          : basePrefix;
+
+        if (recognized) {
+          setDraftText(merged);
+          setStatusNotice(
+            uiLang === 'ru'
+              ? '✓ Речь распознана! Проверьте текст и нажмите «Отправить».'
+              : '✓ 음성 글자 인식 완료! 아래 3개국어 번역을 확인하고 보내기를 눌러주세요.'
+          );
+          const preview = await translateToTriLanguages(merged, langCode);
+          setDraftPreviewTr(preview);
+        } else {
+          setStatusNotice(
+            uiLang === 'ru'
+              ? 'Речь не распознана (слишком тихо). Можно нажать «Диктовка» или ввести текст вручную.'
+              : '녹음 소리가 작아 글자를 찾지 못했어요. 「말로 글쓰기」나 직접 입력으로 내용을 추가할 수 있어요.'
+          );
+        }
+        return merged;
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? `음성 글자 분석 오류: ${err.message}`
+            : '음성 글자 분석에 실패했습니다. 말로 글쓰기나 직접 입력을 이용해 주세요.'
+        );
+        return basePrefix;
+      } finally {
+        setAnalyzingDraft(false);
+        setAnalysisProgress(null);
+        activeAnalysisPromiseRef.current = null;
+      }
+    })();
+
+    activeAnalysisPromiseRef.current = job;
+    return job;
+  };
+
+  /**
+   * Record Voice Letter (MediaRecorder).
+   * - On Android (Galaxy Tab S7 FE): avoids OS mic lock conflict with webkitSpeechRecognition,
+   *   then automatically runs on-device Whisper AI on the recorded clip right after stopping!
+   * - On Desktop: runs live STT while recording and automatically falls back to Whisper if STT yields nothing.
+   */
   const handleToggleVoiceRecord = async () => {
     setErrorMsg(null);
-    if (isRecording) {
-      setIsRecording(false);
-      sttRef.current?.stop();
+    setStatusNotice(null);
+
+    // Stop dictation first if active
+    if (isDictating) {
+      setIsDictating(false);
+      await sttRef.current?.stop();
       sttRef.current = null;
+    }
+
+    if (isRecordingVoice) {
+      setIsRecordingVoice(false);
+      const basePrefix = draftText.trim();
+      let liveTranscript = '';
+
+      if (sttRef.current) {
+        const session = sttRef.current;
+        sttRef.current = null;
+        liveTranscript = (await session.stop()).trim();
+      }
+
       if (recorderRef.current) {
         try {
           const url = await recorderRef.current.stop();
           setDraftAudio(url);
+
+          if (liveTranscript && !sttErroredRef.current) {
+            const finalMerged =
+              basePrefix && !liveTranscript.startsWith(basePrefix)
+                ? basePrefix.includes(liveTranscript)
+                  ? basePrefix
+                  : `${basePrefix} ${liveTranscript}`
+                : liveTranscript || basePrefix;
+            setDraftText(finalMerged);
+            const preview = await translateToTriLanguages(finalMerged, speakLang);
+            setDraftPreviewTr(preview);
+          } else {
+            // Android OR desktop STT unavailable/empty -> analyze the actual recorded audio clip!
+            void runDraftWhisperAnalysis(url, speakLang, basePrefix);
+          }
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : '녹음 저장 실패');
         } finally {
@@ -122,31 +267,134 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
     try {
       const rec = await startVoiceRecording();
       recorderRef.current = rec;
-      setIsRecording(true);
+      setIsRecordingVoice(true);
+      setDraftPreviewTr(null);
+      sttErroredRef.current = false;
 
-      const basePrefix = draftText.trim();
-      const stt = startVoiceTranscription(LANG_META[speakLang].stt, (spoken) => {
-        setDraftText(basePrefix ? `${basePrefix} ${spoken}` : spoken);
-      });
-      sttRef.current = stt;
-      setSttUnsupportedNote(!stt.supported);
+      // On Android Chrome (Galaxy Tab S7 FE), running SpeechRecognition while MediaRecorder holds the mic
+      // triggers OS audio-capture conflict. Record cleanly first, then run Whisper AI on the audio clip!
+      if (!isAndroidDevice()) {
+        const basePrefix = draftText.trim();
+        const stt = startVoiceTranscription(
+          LANG_META[speakLang].stt,
+          (spoken) => {
+            setDraftText(basePrefix ? `${basePrefix} ${spoken}` : spoken);
+          },
+          () => {
+            sttErroredRef.current = true;
+          }
+        );
+        sttRef.current = stt;
+        if (!stt.supported) {
+          sttErroredRef.current = true;
+        }
+      } else {
+        setStatusNotice(
+          uiLang === 'ru'
+            ? '🎙 Идёт запись голоса... После нажатия «Стоп» AI автоматически расшифрует текст и переведёт на 3 языка.'
+            : '🎙 음성 편지 녹음 중! 「녹음 중지」를 누르면 녹음본을 자동 글자 분석 + 3개국어 번역합니다.'
+        );
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '마이크 권한을 허용해 주세요.');
     }
   };
 
+  /**
+   * Instant Speech-to-Text Dictation (uses native Android/Chrome SpeechRecognition ALONE with zero mic lock!).
+   */
+  const handleToggleDictation = async () => {
+    setErrorMsg(null);
+    setStatusNotice(null);
+
+    if (isRecordingVoice) {
+      await handleToggleVoiceRecord();
+    }
+
+    if (isDictating) {
+      setIsDictating(false);
+      if (sttRef.current) {
+        const session = sttRef.current;
+        sttRef.current = null;
+        const finalSpoken = (await session.stop()).trim();
+        const merged = draftText.trim() || finalSpoken;
+        if (merged) {
+          const preview = await translateToTriLanguages(merged, speakLang);
+          setDraftPreviewTr(preview);
+        }
+      }
+      return;
+    }
+
+    const basePrefix = draftText.trim();
+    const stt = startVoiceTranscription(
+      LANG_META[speakLang].stt,
+      (spoken) => {
+        setDraftText(basePrefix ? `${basePrefix} ${spoken}` : spoken);
+      },
+      (code) => {
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setErrorMsg('마이크/음성인식 권한이 차단되어 있어요. 브라우저 설정에서 허용해 주세요.');
+          setIsDictating(false);
+        } else if (code === 'network') {
+          setErrorMsg('네트워크 연결이 필요합니다 (음성인식).');
+          setIsDictating(false);
+        } else if (code !== 'no-speech' && code !== 'aborted') {
+          setErrorMsg(`음성 인식 오류 (${code}). 녹음 후 AI 분석을 이용해 보세요.`);
+          setIsDictating(false);
+        }
+      }
+    );
+
+    if (!stt.supported) {
+      setErrorMsg(
+        uiLang === 'ru'
+          ? 'Этот браузер не поддерживает мгновенную диктовку. Используйте «Голосовое письмо» (AI расшифрует запись).'
+          : '이 브라우저는 즉시 받아쓰기를 지원하지 않아요. 「음성 편지 녹음」을 누르면 AI가 녹음본을 분석해 드립니다.'
+      );
+      return;
+    }
+
+    sttRef.current = stt;
+    setIsDictating(true);
+    setStatusNotice(
+      uiLang === 'ru'
+        ? `🗣 Говорите (${LANG_META[speakLang].label}) — текст появится сразу!`
+        : `🗣 지금 ${LANG_META[speakLang].label}로 말씀해 보세요 — 실시간으로 글자가 입력됩니다!`
+    );
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = draftText.trim();
-    if (!cleaned && !draftAudio) return;
+    setErrorMsg(null);
+
+    // If user hits Send while still dictating, stop and collect text
+    if (isDictating && sttRef.current) {
+      setIsDictating(false);
+      await sttRef.current.stop();
+      sttRef.current = null;
+    }
+
+    // If AI transcription is currently running on the draft audio, wait for it so transcript & translation are included!
+    let finalText = draftText.trim();
+    if (activeAnalysisPromiseRef.current) {
+      setSending(true);
+      const analyzed = await activeAnalysisPromiseRef.current;
+      finalText = (analyzed || draftText).trim();
+    }
+
+    if (!finalText && !draftAudio) {
+      setSending(false);
+      return;
+    }
 
     setSending(true);
-    setErrorMsg(null);
     try {
-      const translations = cleaned
-        ? await translateToTriLanguages(cleaned, speakLang)
+      const translations = finalText
+        ? await translateToTriLanguages(finalText, speakLang)
         : undefined;
 
+      const now = new Date().toISOString();
       const msg: ThreadMessage = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         targetType,
@@ -154,11 +402,12 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
         targetLabel,
         parentId: replyingTo?.id,
         author: authorRole,
-        text: cleaned,
+        text: finalText,
         audioDataUrl: draftAudio,
         detectedLang: translations?.detectedLang ?? speakLang,
         translations,
-        createdAt: new Date().toISOString(),
+        createdAt: now,
+        updatedAt: now,
       };
 
       await db.threadMessages.put(msg);
@@ -166,8 +415,9 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
 
       setDraftText('');
       setDraftAudio(undefined);
+      setDraftPreviewTr(null);
       setReplyingTo(null);
-      setSttUnsupportedNote(false);
+      setStatusNotice(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '전송 실패');
     } finally {
@@ -178,15 +428,87 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
   const handleRetranslate = async (msg: ThreadMessage) => {
     if (!msg.text.trim()) return;
     setRetranslatingId(msg.id);
+    setErrorMsg(null);
     try {
       const translations = await translateToTriLanguages(msg.text, msg.detectedLang);
       const updated: ThreadMessage = {
         ...msg,
         detectedLang: translations.detectedLang,
         translations,
+        updatedAt: new Date().toISOString(),
       };
       await db.threadMessages.put(updated);
       onMessageSaved?.(updated);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '번역 실패');
+    } finally {
+      setRetranslatingId(null);
+    }
+  };
+
+  /**
+   * Analyzes an ALREADY-SAVED voice letter into text via Whisper AI and immediately translates into 🇷🇺/🇬🇧/🇰🇷!
+   */
+  const handleAnalyzeSavedAudio = async (msg: ThreadMessage, langOverride?: MessageLang) => {
+    if (!msg.audioDataUrl) return;
+    const chosenLang = langOverride ?? msg.detectedLang ?? speakLang;
+    setAnalyzingMsgId(msg.id);
+    setMsgAnalysisProgress({ phase: 'decoding', progress: 0 });
+    setErrorMsg(null);
+
+    try {
+      const transcript = await transcribeAudioDataUrl(msg.audioDataUrl, chosenLang, (p) => {
+        setMsgAnalysisProgress(p);
+      });
+      if (!transcript) {
+        setErrorMsg(
+          uiLang === 'ru'
+            ? 'Не удалось разобрать речь в записи. Вы можете ввести текст вручную кнопкой «Изменить».'
+            : '녹음 소리가 작거나 인식이 어려웠어요. 「직접 텍스트 입력」으로 적으시면 바로 3개국어 번역해 드립니다.'
+        );
+        return;
+      }
+      const translations = await translateToTriLanguages(transcript, chosenLang);
+      const updated: ThreadMessage = {
+        ...msg,
+        text: transcript,
+        detectedLang: translations.detectedLang,
+        translations,
+        updatedAt: new Date().toISOString(),
+      };
+      await db.threadMessages.put(updated);
+      onMessageSaved?.(updated);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '녹음 분석 실패');
+    } finally {
+      setAnalyzingMsgId(null);
+      setMsgAnalysisProgress(null);
+    }
+  };
+
+  const handleSaveEditedText = async (msg: ThreadMessage) => {
+    const cleaned = editDraftText.trim();
+    if (!cleaned) {
+      setEditingMsgId(null);
+      return;
+    }
+    setRetranslatingId(msg.id);
+    setErrorMsg(null);
+    try {
+      const translations = await translateToTriLanguages(cleaned, msg.detectedLang);
+      const updated: ThreadMessage = {
+        ...msg,
+        text: cleaned,
+        detectedLang: translations.detectedLang,
+        translations,
+        updatedAt: new Date().toISOString(),
+      };
+      await db.threadMessages.put(updated);
+      onMessageSaved?.(updated);
+      setEditingMsgId(null);
+      setEditDraftText('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '저장 및 번역 실패');
     } finally {
       setRetranslatingId(null);
     }
@@ -197,11 +519,18 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
     const childReplies = repliesByParent.get(msg.id) ?? [];
     const origLang = msg.translations?.detectedLang ?? msg.detectedLang;
     const tr = msg.translations;
+    const isAnalyzingThis = analyzingMsgId === msg.id;
+    const isEditingThis = editingMsgId === msg.id;
+    const missingAnyTranslation = Boolean(msg.text.trim()) && !hasCompleteTriTranslation(tr);
 
     return (
       <div
         key={msg.id}
-        className={depth > 0 ? 'ml-5 pl-3 border-l-2 border-[var(--border-subtle)] space-y-2' : 'space-y-2'}
+        className={
+          depth > 0
+            ? 'ml-4 sm:ml-5 pl-3 border-l-2 border-[var(--border-subtle)] space-y-2'
+            : 'space-y-2'
+        }
       >
         <div
           className={`rounded-2xl p-3.5 border space-y-2.5 ${
@@ -241,14 +570,12 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
 
           {/* Voice Message Player */}
           {msg.audioDataUrl && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void playAudioDataUrl(msg.audioDataUrl!)}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
-                  isTeacher
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-blue-500 text-white'
+                  isTeacher ? 'bg-emerald-500 text-white' : 'bg-blue-500 text-white'
                 }`}
               >
                 <Volume2 className="w-4 h-4" />
@@ -262,13 +589,126 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
             </div>
           )}
 
+          {/* Missing Transcript Banner for Voice-Only Messages (fixes already-saved voice letters too!) */}
+          {msg.audioDataUrl && !msg.text && !isEditingThis && (
+            <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/30 space-y-2">
+              <div className="text-[11px] font-semibold text-amber-400">
+                {isAnalyzingThis
+                  ? formatProgressLabel(msgAnalysisProgress)
+                  : uiLang === 'ru'
+                    ? 'Текст ещё не расшифрован. Расшифровать запись и перевести на 🇷🇺/🇬🇧/🇰🇷?'
+                    : '아직 글자 인식·3개국어 번역이 안 되어 있어요. 지금 녹음본을 분석할까요?'}
+              </div>
+
+              {isAnalyzingThis && msgAnalysisProgress?.phase === 'downloading' && (
+                <div className="w-full h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 transition-all"
+                    style={{ width: `${Math.max(5, msgAnalysisProgress.progress)}%` }}
+                  />
+                </div>
+              )}
+
+              {!isAnalyzingThis && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['ko', 'ru', 'en'] as MessageLang[]).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => void handleAnalyzeSavedAudio(msg, code)}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-[11px] font-bold hover:opacity-90"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>
+                        {LANG_META[code].flag}{' '}
+                        {uiLang === 'ru' ? 'AI-анализ' : 'AI 글자분석+번역'}
+                      </span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMsgId(msg.id);
+                      setEditDraftText('');
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg surface-2 text-[11px] font-semibold text-[var(--text-primary)]"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>{uiLang === 'ru' ? 'Ввести текст' : '직접 입력'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Inline Text Editor (for adding or fixing transcript + auto 3-language translation) */}
+          {isEditingThis && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={editDraftText}
+                onChange={(e) => setEditDraftText(e.target.value)}
+                placeholder={
+                  uiLang === 'ru'
+                    ? 'Введите текст — переведётся на 3 языка...'
+                    : '내용을 입력하면 🇷🇺/🇬🇧/🇰🇷 3개국어로 자동 번역됩니다...'
+                }
+                className="flex-1 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--accent)] text-xs outline-none"
+                autoFocus
+              />
+              <button
+                type="button"
+                disabled={retranslatingId === msg.id || !editDraftText.trim()}
+                onClick={() => void handleSaveEditedText(msg)}
+                className="p-2 rounded-xl bg-emerald-500 text-white disabled:opacity-40"
+                title="저장 및 3개국어 번역"
+              >
+                {retranslatingId === msg.id ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingMsgId(null);
+                  setEditDraftText('');
+                }}
+                className="p-2 rounded-xl surface-2 text-[var(--text-secondary)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Tri-Language Text Display: Russian + English + Korean */}
-          {msg.text && (
+          {msg.text && !isEditingThis && (
             <div className="space-y-1.5 text-xs">
               {(['ru', 'en', 'ko'] as MessageLang[]).map((code) => {
                 const isOrig = code === origLang;
                 const lineText = isOrig ? msg.text : tr?.[code] || '';
-                if (!lineText && !isOrig) return null;
+                if (!lineText && !isOrig) {
+                  return (
+                    <div
+                      key={code}
+                      className="rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 bg-[var(--bg-surface-2)]/50 text-[var(--text-muted)] text-[11px]"
+                    >
+                      <span>
+                        {LANG_META[code].flag}{' '}
+                        {uiLang === 'ru' ? 'Перевод не загружен' : '번역이 아직 불러와지지 않았어요'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={retranslatingId === msg.id}
+                        onClick={() => void handleRetranslate(msg)}
+                        className="text-[var(--accent)] font-bold hover:underline"
+                      >
+                        {uiLang === 'ru' ? 'Перевести' : '지금 번역'}
+                      </button>
+                    </div>
+                  );
+                }
                 return (
                   <div
                     key={code}
@@ -288,8 +728,8 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
             </div>
           )}
 
-          {/* Reply & Retranslate Footer */}
-          <div className="flex items-center justify-between pt-0.5">
+          {/* Footer: Reply + Edit + Re-analyze + Retranslate */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => setReplyingTo(msg)}
@@ -299,19 +739,51 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
               <span>{uiLang === 'ru' ? 'Ответить на письмо' : '답장 달기 (코멘트의 코멘트)'}</span>
             </button>
 
-            {msg.text && (
-              <button
-                type="button"
-                disabled={retranslatingId === msg.id}
-                onClick={() => void handleRetranslate(msg)}
-                className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${retranslatingId === msg.id ? 'animate-spin' : ''}`}
-                />
-                <span>{uiLang === 'ru' ? 'Обновить перевод' : '3개국어 재번역'}</span>
-              </button>
-            )}
+            <div className="flex items-center gap-2.5">
+              {msg.audioDataUrl && msg.text && !isAnalyzingThis && (
+                <button
+                  type="button"
+                  onClick={() => void handleAnalyzeSavedAudio(msg, speakLang)}
+                  className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--accent)]"
+                  title="선택한 언어로 녹음본 다시 분석"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>{uiLang === 'ru' ? 'Перераспознать' : '음성 재분석'}</span>
+                </button>
+              )}
+
+              {!isEditingThis && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMsgId(msg.id);
+                    setEditDraftText(msg.text);
+                  }}
+                  className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  <span>{uiLang === 'ru' ? 'Изменить' : '수정'}</span>
+                </button>
+              )}
+
+              {msg.text && (
+                <button
+                  type="button"
+                  disabled={retranslatingId === msg.id}
+                  onClick={() => void handleRetranslate(msg)}
+                  className={`flex items-center gap-1 text-[10px] ${
+                    missingAnyTranslation
+                      ? 'text-amber-400 font-bold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${retranslatingId === msg.id ? 'animate-spin' : ''}`}
+                  />
+                  <span>{uiLang === 'ru' ? 'Обновить перевод' : '3개국어 재번역'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -337,12 +809,14 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="font-bold text-sm lg:text-base truncate">
-              {uiLang === 'ru' ? `Письма и вопросы: ${targetLabel}` : `편지 · 질문 대화: ${targetLabel}`}
+              {uiLang === 'ru'
+                ? `Письма и вопросы: ${targetLabel}`
+                : `편지 · 질문 대화: ${targetLabel}`}
             </h2>
             <p className="text-[11px] text-[var(--text-secondary)]">
               {uiLang === 'ru'
-                ? 'Текст или голос → авторасшифровка и перевод на 🇷🇺 / 🇬🇧 / 🇰🇷'
-                : '글·음성 모두 가능 · 말하면 텍스트 분석 + 🇷🇺 / 🇬🇧 / 🇰🇷 자동 번역'}
+                ? 'Текст или голос → AI-расшифровка и перевод на 🇷🇺 / 🇬🇧 / 🇰🇷'
+                : '글·음성 모두 가능 · 녹음본 자동 AI 글자분석 + 🇷🇺 / 🇬🇧 / 🇰🇷 번역'}
             </p>
           </div>
         </div>
@@ -357,14 +831,17 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
         )}
       </div>
 
+      {/* Optional Rich Context Card (Alphabet Handwriting / Word Example Sentence & Pronunciation) */}
+      {contextSlot && (
+        <div className="p-4 pb-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
+          {contextSlot}
+        </div>
+      )}
+
       {/* Messages List */}
-      <div
-        className={`flex-1 overflow-y-auto p-4 space-y-3 ${
-          inline ? 'max-h-[420px]' : ''
-        }`}
-      >
+      <div className={`flex-1 overflow-y-auto p-4 space-y-3 ${inline ? 'max-h-[480px]' : ''}`}>
         {rootMessages.length === 0 ? (
-          <div className="text-center py-10 space-y-2">
+          <div className="text-center py-8 space-y-2">
             <div className="text-3xl">✉️</div>
             <div className="text-sm font-semibold text-[var(--text-secondary)]">
               {uiLang === 'ru'
@@ -400,11 +877,11 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
           </div>
         )}
 
-        {/* Speaking Language Selector + Voice Record Button */}
+        {/* Speaking Language Selector + Voice Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1">
             <span className="text-[11px] text-[var(--text-muted)] mr-1">
-              {uiLang === 'ru' ? 'Язык речи:' : '말할 언어:'}
+              {uiLang === 'ru' ? 'Язык:' : '말할 언어:'}
             </span>
             {(['ko', 'ru', 'en'] as MessageLang[]).map((code) => (
               <button
@@ -422,53 +899,145 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleToggleVoiceRecord()}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-              isRecording
-                ? 'bg-rose-500 text-white animate-pulse'
-                : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]'
-            }`}
-          >
-            {isRecording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5 text-rose-400" />}
-            <span>
-              {isRecording
-                ? uiLang === 'ru'
-                  ? 'Стоп (идёт запись + текст)'
-                  : '녹음 중지 (음성 분석 중)'
-                : uiLang === 'ru'
-                  ? 'Голосовое письмо'
-                  : '음성 녹음 + 글자 분석'}
-            </span>
-          </button>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Instant Dictation (Zero mic conflict on Android Chrome!) */}
+            <button
+              type="button"
+              onClick={() => void handleToggleDictation()}
+              disabled={analyzingDraft}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition ${
+                isDictating
+                  ? 'bg-amber-500 text-white animate-pulse'
+                  : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-amber-400'
+              }`}
+              title={
+                uiLang === 'ru'
+                  ? 'Мгновенный ввод текста голосом (без записи аудио)'
+                  : '녹음 없이 말로 바로 글자 입력 (안드로이드 즉시 인식)'
+              }
+            >
+              {isDictating ? (
+                <Square className="w-3.5 h-3.5" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>
+                {isDictating
+                  ? uiLang === 'ru'
+                    ? 'Стоп диктовки'
+                    : '말하기 중지'
+                  : uiLang === 'ru'
+                    ? 'Диктовка'
+                    : '말로 글쓰기'}
+              </span>
+            </button>
+
+            {/* Full Voice Letter Recording + Auto Whisper AI Analysis */}
+            <button
+              type="button"
+              onClick={() => void handleToggleVoiceRecord()}
+              disabled={analyzingDraft}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                isRecordingVoice
+                  ? 'bg-rose-500 text-white animate-pulse'
+                  : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+              }`}
+            >
+              {isRecordingVoice ? (
+                <Square className="w-3.5 h-3.5" />
+              ) : (
+                <Mic className="w-3.5 h-3.5 text-rose-400" />
+              )}
+              <span>
+                {isRecordingVoice
+                  ? uiLang === 'ru'
+                    ? 'Стоп (запись голоса)'
+                    : '녹음 중지'
+                  : uiLang === 'ru'
+                    ? 'Голосовое письмо'
+                    : '음성 편지 녹음'}
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Attached Audio Preview */}
+        {/* AI Audio-to-Text Progress Banner */}
+        {analyzingDraft && (
+          <div className="rounded-xl p-3 bg-[var(--accent-soft)] border border-[var(--accent)]/35 space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-[var(--accent)]">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>{formatProgressLabel(analysisProgress)}</span>
+            </div>
+            {analysisProgress?.phase === 'downloading' && (
+              <div className="w-full h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                <div
+                  className="h-full bg-[var(--accent)] transition-all"
+                  style={{ width: `${Math.max(5, analysisProgress.progress)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Attached Audio Preview + Manual Re-Analyze Button */}
         {draftAudio && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs">
             <button
               type="button"
               onClick={() => void playAudioDataUrl(draftAudio)}
               className="flex items-center gap-1.5 text-emerald-400 font-bold"
             >
               <Volume2 className="w-4 h-4" />
-              <span>{uiLang === 'ru' ? '🎙 Голос прикреплён (прослушать)' : '🎙 음성 녹음 첨부됨 (미리듣기)'}</span>
+              <span>
+                {uiLang === 'ru' ? '🎙 Голос прикреплён (прослушать)' : '🎙 음성 녹음 첨부됨 (미리듣기)'}
+              </span>
             </button>
-            <button
-              type="button"
-              onClick={() => setDraftAudio(undefined)}
-              className="text-rose-400 p-1"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              {!analyzingDraft && (
+                <button
+                  type="button"
+                  onClick={() => void runDraftWhisperAnalysis(draftAudio, speakLang, '')}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-surface)] text-[11px] font-semibold text-[var(--accent)]"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>{uiLang === 'ru' ? 'AI-текст' : '글자 다시 분석'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftAudio(undefined);
+                  setDraftPreviewTr(null);
+                }}
+                className="text-rose-400 p-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
-        {sttUnsupportedNote && (
-          <p className="text-[11px] text-amber-400">
-            이 브라우저는 자동 음성→글자 변환을 지원하지 않아 음성만 첨부됩니다. 아래 칸에 내용을 직접 적을 수 있어요.
-          </p>
+        {/* Live 3-Language Preview (shown after AI analysis or dictation) */}
+        {draftPreviewTr && draftText.trim() && (
+          <div className="rounded-xl p-2.5 bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1 text-[11px]">
+            <div className="text-[10px] font-bold text-[var(--text-muted)]">
+              {uiLang === 'ru' ? 'Предпросмотр перевода (🇷🇺 / 🇬🇧 / 🇰🇷):' : '3개국어 번역 미리보기:'}
+            </div>
+            {(['ru', 'en', 'ko'] as MessageLang[]).map((code) => {
+              const txt = draftPreviewTr[code];
+              if (!txt) return null;
+              return (
+                <div key={code} className="flex items-start gap-1.5 text-[var(--text-secondary)]">
+                  <span>{LANG_META[code].flag}</span>
+                  <span className="flex-1 break-words">{txt}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {statusNotice && !analyzingDraft && (
+          <p className="text-[11px] text-[var(--accent)] font-medium">{statusNotice}</p>
         )}
 
         {/* Text Input + Send */}
@@ -476,7 +1045,10 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
           <input
             type="text"
             value={draftText}
-            onChange={(e) => setDraftText(e.target.value)}
+            onChange={(e) => {
+              setDraftText(e.target.value);
+              if (draftPreviewTr) setDraftPreviewTr(null);
+            }}
             placeholder={
               uiLang === 'ru'
                 ? 'Напишите на русском, английском или корейском (автоперевод на 3 языка)...'
@@ -486,11 +1058,23 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
           />
           <button
             type="submit"
-            disabled={sending || (!draftText.trim() && !draftAudio)}
+            disabled={sending || isRecordingVoice || (!draftText.trim() && !draftAudio)}
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[var(--accent)] text-white text-xs font-bold disabled:opacity-40 shrink-0"
           >
-            {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>{uiLang === 'ru' ? 'Отправить' : '보내기'}</span>
+            {sending || analyzingDraft ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
+            <span>
+              {analyzingDraft
+                ? uiLang === 'ru'
+                  ? 'Анализ...'
+                  : '분석 후 전송'
+                : uiLang === 'ru'
+                  ? 'Отправить'
+                  : '보내기'}
+            </span>
           </button>
         </div>
 
