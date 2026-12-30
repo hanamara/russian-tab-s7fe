@@ -4,9 +4,14 @@ import {
   db,
   DEFAULT_SETTINGS,
   initializeDatabase,
+  readCachedLanguage,
+  readCachedRole,
+  writeCachedLanguage,
+  writeCachedRole,
   type AppNotification,
   type AppSettings,
   type SyncConfig,
+  type UserRole,
 } from './db/database';
 import { decodeTeacherInvite, syncAsStudent } from './lib/gistSync';
 import {
@@ -43,6 +48,11 @@ export function App() {
   const [pendingInvite, setPendingInvite] = useState<{ gistId: string; token: string } | null>(
     null
   );
+
+  // Instant React + localStorage mirror for role & language so mode switching NEVER lags or stalls
+  const [roleState, setRoleState] = useState<UserRole>(() => readCachedRole() ?? 'unset');
+  const [langState, setLangState] = useState<AppLanguage>(() => readCachedLanguage() ?? 'ko');
+
   const [pwaState, setPwaState] = useState<PwaUpdateState>({
     offlineReady: false,
     needRefresh: false,
@@ -53,7 +63,6 @@ export function App() {
   const syncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    // Detect 1-tap Teacher Invite URL (?invite=...)
     const params = new URLSearchParams(window.location.search);
     const inviteCode = params.get('invite');
     if (inviteCode) {
@@ -61,17 +70,50 @@ export function App() {
       if (decoded) {
         setPendingInvite(decoded);
       }
-      // Clean sensitive invite token from URL bar immediately
       const cleanUrl = `${window.location.origin}${window.location.pathname}`;
       window.history.replaceState({}, document.title, cleanUrl);
     }
 
-    void initializeDatabase().then(() => setReady(true));
+    void initializeDatabase().then(async () => {
+      const stored = await db.settings.get('default');
+      // Sync localStorage cache with DB on first boot if cache wasn't set yet
+      const cachedRole = readCachedRole();
+      const cachedLang = readCachedLanguage();
+      if (cachedRole) {
+        setRoleState(cachedRole);
+        if (stored && stored.role !== cachedRole) {
+          await db.settings.update('default', { role: cachedRole });
+        }
+      } else if (stored?.role) {
+        setRoleState(stored.role);
+        writeCachedRole(stored.role);
+      }
+
+      if (cachedLang) {
+        setLangState(cachedLang);
+        if (stored && stored.language !== cachedLang) {
+          await db.settings.update('default', { language: cachedLang });
+        }
+      } else if (stored?.language) {
+        setLangState(stored.language);
+        writeCachedLanguage(stored.language);
+      }
+
+      setReady(true);
+    });
+
     initPwaAutoUpdate();
     return subscribePwaState(setPwaState);
   }, []);
 
-  const settings = useLiveQuery(() => db.settings.get('default'), []) ?? DEFAULT_SETTINGS;
+  const dbSettings = useLiveQuery(() => db.settings.get('default'), []) ?? DEFAULT_SETTINGS;
+  // Always use instant roleState & langState as source of truth for UI rendering
+  const settings: AppSettings = {
+    ...dbSettings,
+    role: roleState,
+    language: langState,
+  };
+
   const vocab = useLiveQuery(() => db.vocab.toArray(), []) ?? [];
   const letterProgress = useLiveQuery(() => db.letterProgress.toArray(), []) ?? [];
   const dailyActivities = useLiveQuery(() => db.dailyActivity.toArray(), []) ?? [];
@@ -87,13 +129,27 @@ export function App() {
     }
   }, [settings.theme]);
 
-  const handleUpdateSettings = useCallback(
-    async (patch: Partial<AppSettings>) => {
+  const handleUpdateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    // Update React state & localStorage synchronously first for instant mode/language switches
+    if (patch.role !== undefined) {
+      setRoleState(patch.role);
+      writeCachedRole(patch.role);
+      if (patch.role === 'student') {
+        setActiveTab('dashboard');
+      }
+    }
+    if (patch.language !== undefined) {
+      setLangState(patch.language);
+      writeCachedLanguage(patch.language);
+    }
+
+    try {
       const latest = (await db.settings.get('default')) ?? DEFAULT_SETTINGS;
       await db.settings.put({ ...latest, ...patch, id: 'default' });
-    },
-    []
-  );
+    } catch {
+      // Even if IndexedDB is transiently busy, localStorage + React state already switched cleanly
+    }
+  }, []);
 
   const runStudentSync = useCallback(async () => {
     const latest = await db.settings.get('default');
@@ -102,13 +158,12 @@ export function App() {
     try {
       await syncAsStudent(latest.syncConfig);
     } catch {
-      // Offline or transient network error — will retry next sync
+      // Offline or transient network error
     } finally {
       setSyncing(false);
     }
   }, []);
 
-  // Debounced auto-sync after student completes an action
   const scheduleStudentSync = useCallback(() => {
     if (!settings.syncConfig?.gistId || !settings.syncConfig?.autoSync) return;
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
@@ -117,9 +172,8 @@ export function App() {
     }, 2500);
   }, [settings.syncConfig, runStudentSync]);
 
-  // Auto-sync on launch & foreground resume in Student Mode to pick up new teacher words/audio/alerts
   useEffect(() => {
-    if (!ready || settings.role !== 'student' || !settings.syncConfig?.gistId) return;
+    if (!ready || roleState !== 'student' || !settings.syncConfig?.gistId) return;
     void runStudentSync();
 
     const onVisible = () => {
@@ -129,7 +183,7 @@ export function App() {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [ready, settings.role, settings.syncConfig?.gistId, runStudentSync]);
+  }, [ready, roleState, settings.syncConfig?.gistId, runStudentSync]);
 
   const unreadNotifications = notifications.filter((n) => !n.read).length;
   const dueCount = vocab.filter((v) => isCardDue(v.card)).length;
@@ -153,11 +207,11 @@ export function App() {
     );
   }
 
-  // First-visit Role Selector (OR when opening via a Teacher Invite Link)
-  if (settings.role === 'unset' || pendingInvite) {
+  // First-visit Role Selector (only when role === 'unset' or opened via invite link)
+  if (roleState === 'unset' || pendingInvite) {
     return (
       <RoleGate
-        language={settings.language}
+        language={langState}
         onChangeLanguage={(lang) => void handleUpdateSettings({ language: lang })}
         pendingInvite={pendingInvite}
         onChooseStudent={() => {
@@ -177,7 +231,7 @@ export function App() {
   }
 
   // Teacher Mode Portal
-  if (settings.role === 'teacher') {
+  if (roleState === 'teacher') {
     return (
       <TeacherDashboard
         settings={settings}
@@ -186,7 +240,7 @@ export function App() {
     );
   }
 
-  // Student Mode (Default remembered once chosen!)
+  // Student Mode
   return (
     <>
       <Layout
@@ -256,7 +310,7 @@ export function App() {
       <NotificationDrawer
         open={notificationsOpen}
         onClose={() => setNotificationsOpen(false)}
-        language={settings.language}
+        language={langState}
         notifications={notifications}
         onMarkAllRead={() => void handleMarkAllRead()}
         onClickNotification={(n) => void handleClickNotification(n)}

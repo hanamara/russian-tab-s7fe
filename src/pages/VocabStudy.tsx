@@ -26,6 +26,7 @@ import {
   createNewFsrsCard,
   getSchedulingPreview,
   isCardDue,
+  Rating,
   State,
   type Card,
 } from '../lib/fsrs';
@@ -41,6 +42,31 @@ interface VocabStudyProps {
   onTriggerSync?: () => void;
 }
 
+// Ultra-friendly first 10 words for total beginners (short, high-frequency, easy to read)
+const STARTER_10_IDS = [
+  'gr-12', // да (네)
+  'gr-13', // нет (아니요)
+  'gr-1',  // приве́т (안녕)
+  'gr-11', // пока́ (잘 가)
+  'gr-7',  // спаси́бо (고마워)
+  'pf-10', // ма́ма (엄마)
+  'pf-11', // па́па (아빠)
+  'pc-1',  // дом (집)
+  'fc-2',  // чай (차)
+  'fc-1',  // вода́ (물)
+];
+
+const DECK_DIFFICULTY_ORDER: Record<string, number> = {
+  teacher: 0,
+  greetings: 1,
+  people_family: 2,
+  food_cafe: 3,
+  numbers_time: 4,
+  places_city: 5,
+  verbs_basic: 6,
+  adjectives_basic: 7,
+};
+
 export const VocabStudy: React.FC<VocabStudyProps> = ({
   vocab,
   settings,
@@ -48,14 +74,18 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
   onTriggerSync,
 }) => {
   const lang = settings.language;
-  const [selectedDeckId, setSelectedDeckId] = useState<string>('all');
-  const [viewMode, setViewMode] = useState<'study' | '3step' | 'browse'>('study');
+  // Default to the beginner-friendly Starter 10 deck (or Teacher deck if teacher added words!)
+  const hasTeacherWords = vocab.some((v) => v.addedBy === 'teacher');
+  const [selectedDeckId, setSelectedDeckId] = useState<string>(
+    hasTeacherWords ? 'teacher' : 'starter10'
+  );
+  const [viewMode, setViewMode] = useState<'3step' | 'study' | 'browse'>('3step');
   const [direction, setDirection] = useState<'ru-ko' | 'ko-ru'>('ru-ko');
   const [revealed, setRevealed] = useState(false);
   const [showCursiveGhost, setShowCursiveGhost] = useState(true);
   const [sessionReviewed, setSessionReviewed] = useState(0);
 
-  // Browse & Custom Word Form state
+  // Browse & Custom Word Form
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
   const [newWord, setNewWord] = useState({
@@ -70,46 +100,40 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
     note: '',
   });
 
-  const now = new Date();
-
-  const deckStats = useMemo(() => {
-    const map = new Map<string, { total: number; due: number }>();
-    let allDue = 0;
-    let teacherTotal = 0;
-    let teacherDue = 0;
-    for (const v of vocab) {
-      const curr = map.get(v.deckId) ?? { total: 0, due: 0 };
-      curr.total++;
-      const due = isCardDue(v.card, now);
-      if (due) {
-        curr.due++;
-        allDue++;
-      }
-      if (v.addedBy === 'teacher') {
-        teacherTotal++;
-        if (due) teacherDue++;
-      }
-      map.set(v.deckId, curr);
-    }
-    map.set('all', { total: vocab.length, due: allDue });
-    map.set('teacher', { total: teacherTotal, due: teacherDue });
-    return map;
-  }, [vocab, sessionReviewed]);
+  const sortedVocab = useMemo(() => {
+    return [...vocab].sort((a, b) => {
+      const aOrder = DECK_DIFFICULTY_ORDER[a.deckId] ?? 9;
+      const bOrder = DECK_DIFFICULTY_ORDER[b.deckId] ?? 9;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return a.id.localeCompare(b.id, undefined, { numeric: true });
+    });
+  }, [vocab]);
 
   const deckWords = useMemo(() => {
-    if (selectedDeckId === 'all') return vocab;
-    if (selectedDeckId === 'teacher') return vocab.filter((v) => v.addedBy === 'teacher');
-    return vocab.filter((v) => v.deckId === selectedDeckId);
-  }, [vocab, selectedDeckId]);
+    if (selectedDeckId === 'starter10') {
+      const byId = new Map(vocab.map((v) => [v.id, v]));
+      return STARTER_10_IDS.map((id) => byId.get(id)).filter((x): x is VocabRecord => Boolean(x));
+    }
+    if (selectedDeckId === 'teacher') {
+      return sortedVocab.filter((v) => v.addedBy === 'teacher');
+    }
+    if (selectedDeckId === 'all') return sortedVocab;
+    return sortedVocab.filter((v) => v.deckId === selectedDeckId);
+  }, [vocab, sortedVocab, selectedDeckId]);
 
+  const teacherWordCount = vocab.filter((v) => v.addedBy === 'teacher').length;
+
+  // Keep daily flashcards bite-sized (max 10 due cards at a time so it never feels overwhelming!)
   const studyQueue = useMemo(() => {
     const due = deckWords.filter((v) => isCardDue(v.card, new Date()));
-    return due.sort((a, b) => {
-      const aIsNew = a.card.state === State.New ? 1 : 0;
-      const bIsNew = b.card.state === State.New ? 1 : 0;
-      if (aIsNew !== bIsNew) return aIsNew - bIsNew;
-      return new Date(a.card.due).getTime() - new Date(b.card.due).getTime();
-    });
+    return due
+      .sort((a, b) => {
+        const aIsNew = a.card.state === State.New ? 1 : 0;
+        const bIsNew = b.card.state === State.New ? 1 : 0;
+        if (aIsNew !== bIsNew) return aIsNew - bIsNew;
+        return 0;
+      })
+      .slice(0, 10);
   }, [deckWords, sessionReviewed]);
 
   const currentCard = studyQueue[0] ?? null;
@@ -118,6 +142,30 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
     if (!currentCard) return [];
     return getSchedulingPreview(currentCard.card, new Date());
   }, [currentCard]);
+
+  // Simplified 3 beginner-friendly buttons backed by FSRS!
+  const simpleButtons = useMemo(() => {
+    const again = previews.find((p) => p.rating === Rating.Again);
+    const hard = previews.find((p) => p.rating === Rating.Hard);
+    const good = previews.find((p) => p.rating === Rating.Good);
+    return [
+      again && {
+        ...again,
+        title: lang === 'ru' ? 'Ещё раз' : '잘 모르겠어요',
+        color: '#ef4444',
+      },
+      hard && {
+        ...hard,
+        title: lang === 'ru' ? 'Сомневаюсь' : '조금 헷갈려요',
+        color: '#f59e0b',
+      },
+      good && {
+        ...good,
+        title: lang === 'ru' ? 'Знаю!' : '외웠어요!',
+        color: '#22c55e',
+      },
+    ].filter((x): x is NonNullable<typeof x> => Boolean(x));
+  }, [previews, lang]);
 
   const handleGrade = async (nextCard: Card) => {
     if (!currentCard) return;
@@ -129,10 +177,9 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
   };
 
   const filteredBrowseList = useMemo(() => {
-    const base = deckWords;
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q) return deckWords;
+    return deckWords.filter(
       (v) =>
         stripStress(v.stressed).toLowerCase().includes(q) ||
         v.meaning.toLowerCase().includes(q) ||
@@ -155,11 +202,13 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
       exampleRu: newWord.exampleRu.trim() || newWord.stressed.trim(),
       exampleKo: newWord.exampleKo.trim() || newWord.meaning.trim(),
       isCustom: true,
+      addedBy: 'student',
+      masteryStep: 1,
       card: createNewFsrsCard(new Date()),
     };
     await db.vocab.add(record);
     setNewWord({
-      deckId: selectedDeckId === 'all' ? 'greetings' : selectedDeckId,
+      deckId: 'greetings',
       stressed: '',
       pronunciation: '',
       meaning: '',
@@ -170,13 +219,13 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
       note: '',
     });
     setShowAddForm(false);
+    onTriggerSync?.();
   };
 
   const handleDeleteCustom = async (id: string) => {
     await db.vocab.delete(id);
   };
 
-  // Ghost text for S Pen canvas: hide in ko->ru mode until revealed so you test memory!
   const canvasGhostText =
     currentCard && showCursiveGhost && (direction === 'ru-ko' || revealed)
       ? stripStress(currentCard.stressed)
@@ -184,23 +233,22 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
 
   return (
     <div className="h-full flex flex-col p-3 lg:p-5 gap-3 overflow-hidden">
-      {/* Top Deck Bar + Mode Switch */}
+      {/* Clean Top Bar: Compact Deck Selector + 3 Simple Mode Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => {
-              setSelectedDeckId('all');
+              setSelectedDeckId('starter10');
               setRevealed(false);
             }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 transition ${
-              selectedDeckId === 'all'
-                ? 'bg-[var(--accent)] text-white'
-                : 'surface text-[var(--text-secondary)]'
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+              selectedDeckId === 'starter10'
+                ? 'bg-amber-500 text-white shadow-xs'
+                : 'surface text-amber-400 border-amber-500/35'
             }`}
           >
-            <span>{lang === 'ru' ? 'Все' : '전체'}</span>
-            <span className="opacity-80">({deckStats.get('all')?.due ?? 0})</span>
+            ⭐ {lang === 'ru' ? 'Первые 10 слов' : '왕초보 10단어'}
           </button>
 
           <button
@@ -209,49 +257,42 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
               setSelectedDeckId('teacher');
               setRevealed(false);
             }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 transition ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
               selectedDeckId === 'teacher'
-                ? 'bg-emerald-500 text-white'
-                : 'surface border-emerald-500/35 text-emerald-400'
+                ? 'bg-emerald-500 text-white shadow-xs'
+                : 'surface text-emerald-400 border-emerald-500/35'
             }`}
           >
-            <span>👩‍🏫 {t(lang, 'teacherDeckTitle')}</span>
-            <span className="opacity-85">({deckStats.get('teacher')?.total ?? 0})</span>
+            👩‍🏫 {t(lang, 'teacherDeckTitle')} ({teacherWordCount})
           </button>
 
-          {VOCAB_DECKS.map((deck) => {
-            const st = deckStats.get(deck.id) ?? { total: 0, due: 0 };
-            const active = selectedDeckId === deck.id;
-            return (
-              <button
-                key={deck.id}
-                type="button"
-                onClick={() => {
-                  setSelectedDeckId(deck.id);
-                  setRevealed(false);
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 transition ${
-                  active
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'surface text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span>{deck.title}</span>
-                {st.due > 0 && (
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                      active ? 'bg-white/25 text-white' : 'bg-rose-500/15 text-rose-400'
-                    }`}
-                  >
-                    {st.due}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {/* Theme Deck Dropdown so the top bar stays clean and uncluttered */}
+          <select
+            value={
+              selectedDeckId === 'starter10' || selectedDeckId === 'teacher'
+                ? ''
+                : selectedDeckId
+            }
+            onChange={(e) => {
+              if (e.target.value) {
+                setSelectedDeckId(e.target.value);
+                setRevealed(false);
+              }
+            }}
+            className="px-3 py-1.5 rounded-xl surface text-xs font-semibold outline-none cursor-pointer"
+          >
+            <option value="">{lang === 'ru' ? '📚 Другие темы...' : '📚 주제별 덱 선택...'}</option>
+            {VOCAB_DECKS.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.title} ({d.russianTitle})
+              </option>
+            ))}
+            <option value="all">{lang === 'ru' ? 'Все слова' : '전체 단어 보기'}</option>
+          </select>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Mode Switcher */}
+        <div className="flex items-center gap-1.5">
           {viewMode === 'study' && (
             <button
               type="button"
@@ -259,23 +300,12 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                 setDirection((d) => (d === 'ru-ko' ? 'ko-ru' : 'ru-ko'));
                 setRevealed(false);
               }}
-              className="px-3 py-1.5 rounded-xl surface text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--accent)]"
-              title="학습 방향 전환"
+              className="px-2.5 py-1.5 rounded-xl surface text-xs font-semibold text-[var(--text-secondary)]"
             >
-              {direction === 'ru-ko' ? '🇷🇺 → 🇰🇷 읽기' : '🇰🇷 → 🇷🇺 쓰기 암기'}
+              {direction === 'ru-ko' ? '🇷🇺 → 🇰🇷' : '🇰🇷 → 🇷🇺'}
             </button>
           )}
           <div className="flex items-center gap-1 surface p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setViewMode('study')}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                viewMode === 'study' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>{t(lang, 'vocabModeFsrs')}</span>
-            </button>
             <button
               type="button"
               onClick={() => setViewMode('3step')}
@@ -285,6 +315,16 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
             >
               <Award className="w-3.5 h-3.5" />
               <span>{t(lang, 'vocabMode3Step')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('study')}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                viewMode === 'study' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>{lang === 'ru' ? 'Карточки' : '빠른 카드'}</span>
             </button>
             <button
               type="button"
@@ -309,27 +349,25 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
         />
       ) : viewMode === 'study' ? (
         currentCard ? (
-          /* Tab S7 FE Split Pane: Left Flashcard | Right S Pen Writing Pad */
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-            {/* LEFT PANE (6/12): FSRS Flashcard */}
+            {/* LEFT PANE (6/12): Simple Friendly Flashcard */}
             <div className="lg:col-span-6 surface rounded-2xl p-5 lg:p-6 flex flex-col justify-between gap-4 overflow-y-auto">
-              {/* Top Meta */}
               <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
                 <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full surface-2 font-medium">
-                    {VOCAB_DECKS.find((d) => d.id === currentCard.deckId)?.title ?? '단어'}
-                  </span>
                   <GenderBadge gender={currentCard.gender} />
-                  {currentCard.card.state === State.New && (
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-semibold">
-                      새 단어
+                  {currentCard.addedBy === 'teacher' && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-semibold">
+                      👩‍🏫 {t(lang, 'teacherDeckTitle')}
                     </span>
                   )}
                 </div>
-                <span className="font-medium">남은 복습: {studyQueue.length}장</span>
+                <span className="font-semibold">
+                  {lang === 'ru'
+                    ? `В этой сессии: ${studyQueue.length}`
+                    : `이번 묶음 남은 카드: ${studyQueue.length}장`}
+                </span>
               </div>
 
-              {/* Card Main Content */}
               <div className="flex-1 flex flex-col items-center justify-center text-center py-3 space-y-4">
                 {direction === 'ru-ko' ? (
                   <>
@@ -339,8 +377,8 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                         showStress={settings.showStress}
                         className="text-4xl lg:text-5xl font-bold tracking-tight block"
                       />
-                      <div className="font-cursive-ru text-3xl text-[var(--text-secondary)]">
-                        {stripStress(currentCard.stressed)}
+                      <div className="text-base text-[var(--accent)] font-medium">
+                        [{currentCard.pronunciation}]
                       </div>
                     </div>
 
@@ -354,7 +392,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                             settings.ttsRate
                           )
                         }
-                        className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold hover:opacity-90 active:scale-95 transition ${
+                        className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold active:scale-95 transition ${
                           currentCard.teacherAudio
                             ? 'bg-emerald-500/18 text-emerald-400 border border-emerald-500/35'
                             : 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -380,7 +418,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                             0.65
                           )
                         }
-                        className="px-3 py-2 rounded-xl surface-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        className="px-3 py-2 rounded-xl surface-2 text-xs font-medium text-[var(--text-secondary)]"
                       >
                         0.65x
                       </button>
@@ -388,9 +426,6 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                   </>
                 ) : (
                   <>
-                    <div className="text-xs text-[var(--text-secondary)]">
-                      우측 S펜 패드에 러시아어로 써본 뒤 정답을 확인하세요
-                    </div>
                     <div className="text-3xl lg:text-4xl font-bold">{currentCard.meaning}</div>
                     {!revealed && (
                       <button
@@ -402,57 +437,32 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                             settings.ttsRate
                           )
                         }
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl surface-2 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl surface-2 text-xs text-[var(--text-secondary)]"
                       >
                         <Volume2 className="w-3.5 h-3.5" />
-                        <span>소리 힌트 듣기</span>
+                        <span>{lang === 'ru' ? 'Подсказка (звук)' : '소리 힌트 듣기'}</span>
                       </button>
                     )}
                   </>
                 )}
 
-                {/* Revealed Back Side */}
                 {revealed && (
                   <div className="w-full pt-4 mt-2 border-t border-[var(--border-subtle)] space-y-3 text-left">
-                    {direction === 'ko-ru' ? (
-                      <div className="flex items-center justify-between flex-wrap gap-2">
-                        <div>
-                          <RussianText
-                            text={currentCard.stressed}
-                            showStress={settings.showStress}
-                            className="text-3xl font-bold"
-                          />
-                          <span className="ml-3 text-sm text-[var(--text-secondary)]">
-                            [{currentCard.pronunciation}]
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            playRussianWordOrTeacherAudio(
-                              currentCard.stressed,
-                              currentCard.teacherAudio,
-                              settings.ttsRate
-                            )
-                          }
-                          className="p-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]"
-                        >
-                          <Volume2 className="w-5 h-5" />
-                        </button>
+                    <div className="text-center">
+                      <div className="text-2xl font-bold">
+                        {direction === 'ko-ru' ? (
+                          <RussianText text={currentCard.stressed} showStress={settings.showStress} />
+                        ) : (
+                          currentCard.meaning
+                        )}
                       </div>
-                    ) : (
-                      <div className="text-center">
-                        <div className="text-2xl font-bold text-[var(--text-primary)]">
-                          {currentCard.meaning}
-                        </div>
-                        <div className="text-sm text-[var(--text-secondary)] mt-0.5">
-                          발음: [{currentCard.pronunciation}]
-                        </div>
+                      <div className="font-cursive-ru text-2xl text-[var(--text-secondary)] mt-0.5">
+                        {stripStress(currentCard.stressed)}
                       </div>
-                    )}
+                    </div>
 
                     {currentCard.note && (
-                      <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/30 text-xs leading-relaxed">
+                      <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/30 text-xs">
                         💡 {currentCard.note}
                       </div>
                     )}
@@ -462,7 +472,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                         <RussianText
                           text={currentCard.exampleRu}
                           showStress={settings.showStress}
-                          className="text-base font-medium block"
+                          className="text-sm font-medium block"
                         />
                         <div className="text-xs text-[var(--text-secondary)]">
                           {currentCard.exampleKo}
@@ -474,7 +484,6 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                           playRussianWordOrTeacherAudio(currentCard.exampleRu, undefined, settings.ttsRate)
                         }
                         className="p-2 rounded-lg bg-[var(--bg-surface)] text-[var(--accent)] shrink-0"
-                        title="예문 듣기"
                       >
                         <Volume2 className="w-4 h-4" />
                       </button>
@@ -483,30 +492,29 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                 )}
               </div>
 
-              {/* Bottom Action: Flip or FSRS Grade */}
               <div className="pt-2">
                 {!revealed ? (
                   <button
                     type="button"
                     onClick={() => setRevealed(true)}
-                    className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-white font-bold text-base shadow-sm hover:opacity-95 active:scale-[0.99] transition"
+                    className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-white font-bold text-base shadow-sm"
                   >
-                    정답 및 예문 보기
+                    {lang === 'ru' ? 'Показать ответ' : '뜻 · 예문 확인하기'}
                   </button>
                 ) : (
-                  <div className="grid grid-cols-4 gap-2">
-                    {previews.map((p) => (
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {simpleButtons.map((btn) => (
                       <button
-                        key={p.rating}
+                        key={btn.rating}
                         type="button"
-                        onClick={() => handleGrade(p.nextCard)}
+                        onClick={() => handleGrade(btn.nextCard)}
                         className="py-3 px-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] hover:brightness-110 active:scale-95 transition flex flex-col items-center gap-0.5"
                       >
-                        <span className="text-sm font-bold" style={{ color: p.color }}>
-                          {p.label}
+                        <span className="text-sm font-bold" style={{ color: btn.color }}>
+                          {btn.title}
                         </span>
                         <span className="text-[11px] text-[var(--text-secondary)]">
-                          {p.intervalLabel}
+                          {btn.intervalLabel}
                         </span>
                       </button>
                     ))}
@@ -515,19 +523,19 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
               </div>
             </div>
 
-            {/* RIGHT PANE (6/12): S Pen Practice Scratchpad */}
-            <div className="lg:col-span-6 flex flex-col gap-2 min-h-[300px]">
+            {/* RIGHT PANE (6/12): S Pen Scratchpad */}
+            <div className="lg:col-span-6 flex flex-col gap-2 min-h-[280px]">
               <div className="flex items-center justify-between px-1">
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  ✍️ S펜 단어 필기 연습장
+                  ✍️ {lang === 'ru' ? 'Поле S Pen' : 'S펜 단어 연습장'}
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowCursiveGhost((g) => !g)}
-                  className="flex items-center gap-1 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                  className="flex items-center gap-1 text-xs text-[var(--text-secondary)]"
                 >
                   {showCursiveGhost ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  <span>{showCursiveGhost ? '필기체 본보기 ON' : '필기체 본보기 OFF'}</span>
+                  <span>{showCursiveGhost ? '본보기 ON' : '본보기 OFF'}</span>
                 </button>
               </div>
               <div className="flex-1 min-h-0">
@@ -542,43 +550,45 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                   ghostOpacity={0.18}
                   resetKey={currentCard.id}
                   compact
-                  placeholderHint="단어를 소리 내어 읽으며 S펜으로 직접 써보세요!"
                 />
               </div>
             </div>
           </div>
         ) : (
-          /* All caught up! */
           <div className="flex-1 flex items-center justify-center">
             <div className="surface rounded-3xl p-8 max-w-md text-center space-y-4">
               <div className="w-16 h-16 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-9 h-9" />
               </div>
-              <h2 className="text-xl font-bold">Молоде́ц! 오늘의 복습 완료 🎉</h2>
+              <h2 className="text-xl font-bold">
+                {lang === 'ru' ? 'Молоде́ц! Всё повторено 🎉' : 'Молоде́ц! 이 덱 복습 완료 🎉'}
+              </h2>
               <p className="text-sm text-[var(--text-secondary)]">
-                선택한 덱의 복습 예정 카드를 모두 끝냈어요. FSRS 알고리즘이 기억이 흐려질 시점에 다시 띄워드립니다.
+                {selectedDeckId === 'teacher' && teacherWordCount === 0
+                  ? '아직 선생님이 추가한 단어가 없어요. 왕초보 10단어부터 가볍게 시작해 보세요!'
+                  : '다른 주제 덱을 고르거나 3단계 마스터에서 발음·철자까지 정복해 보세요!'}
               </p>
               <div className="flex justify-center gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedDeckId('all')}
-                  className="px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold"
+                  onClick={() => setSelectedDeckId('starter10')}
+                  className="px-4 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold"
                 >
-                  전체 덱 확인
+                  ⭐ 왕초보 10단어
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewMode('browse')}
-                  className="px-4 py-2 rounded-xl surface-2 text-xs font-semibold"
+                  onClick={() => setViewMode('3step')}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold"
                 >
-                  새 단어 추가하기
+                  3단계 마스터
                 </button>
               </div>
             </div>
           </div>
         )
       ) : (
-        /* Browse & Custom Word Manager */
+        /* Browse & Add Word */
         <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="relative flex-1 min-w-[200px]">
@@ -587,7 +597,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="러시아어, 한국어 뜻, 발음 검색..."
+                placeholder={lang === 'ru' ? 'Поиск слов...' : '러시아어, 뜻, 발음 검색...'}
                 className="w-full pl-9 pr-3 py-2 rounded-xl surface text-sm outline-none focus:border-[var(--accent)]"
               />
             </div>
@@ -597,7 +607,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold"
             >
               <Plus className="w-4 h-4" />
-              <span>나만의 단어 추가</span>
+              <span>{lang === 'ru' ? 'Добавить слово' : '단어 추가'}</span>
             </button>
           </div>
 
@@ -626,48 +636,12 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                 onChange={(e) => setNewWord({ ...newWord, pronunciation: e.target.value })}
                 className="px-3 py-2 rounded-xl surface-2 text-sm outline-none"
               />
-              <div className="flex gap-2">
-                <select
-                  value={newWord.gender}
-                  onChange={(e) => setNewWord({ ...newWord, gender: e.target.value as Gender })}
-                  className="flex-1 px-2.5 py-2 rounded-xl surface-2 text-xs outline-none"
-                >
-                  <option value="none">성별 없음</option>
-                  <option value="m">남성 (м.)</option>
-                  <option value="f">여성 (ж.)</option>
-                  <option value="n">중성 (ср.)</option>
-                  <option value="pl">복수 (мн.)</option>
-                </select>
-                <select
-                  value={newWord.deckId}
-                  onChange={(e) => setNewWord({ ...newWord, deckId: e.target.value })}
-                  className="flex-1 px-2.5 py-2 rounded-xl surface-2 text-xs outline-none"
-                >
-                  {VOCAB_DECKS.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <input
-                placeholder="예문 (러시아어, 선택)"
-                value={newWord.exampleRu}
-                onChange={(e) => setNewWord({ ...newWord, exampleRu: e.target.value })}
-                className="px-3 py-2 rounded-xl surface-2 text-sm outline-none sm:col-span-2"
-              />
-              <input
-                placeholder="예문 해석 (선택)"
-                value={newWord.exampleKo}
-                onChange={(e) => setNewWord({ ...newWord, exampleKo: e.target.value })}
-                className="px-3 py-2 rounded-xl surface-2 text-sm outline-none"
-              />
               <button
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-emerald-500 text-white font-semibold text-sm flex items-center justify-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>단어장에 저장</span>
+                <span>저장</span>
               </button>
             </form>
           )}
@@ -676,56 +650,50 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
             {filteredBrowseList.map((item) => (
               <div
                 key={item.id}
-                className="surface rounded-2xl p-3.5 flex flex-col justify-between gap-2"
+                className="surface rounded-2xl p-3.5 flex items-center justify-between gap-2"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <RussianText
-                        text={item.stressed}
-                        showStress={settings.showStress}
-                        className="text-lg font-bold"
-                      />
-                      <GenderBadge gender={item.gender} showKorean={false} />
-                    </div>
-                    <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      {item.meaning} · [{item.pronunciation}]
-                    </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <RussianText
+                      text={item.stressed}
+                      showStress={settings.showStress}
+                      className="text-lg font-bold"
+                    />
+                    <GenderBadge gender={item.gender} showKorean={false} />
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        playRussianWordOrTeacherAudio(
-                          item.stressed,
-                          item.teacherAudio,
-                          settings.ttsRate
-                        )
-                      }
-                      className={`p-1.5 rounded-lg surface-2 ${
-                        item.teacherAudio ? 'text-emerald-400' : 'text-[var(--accent)]'
-                      }`}
-                    >
-                      {item.teacherAudio ? (
-                        <Mic className="w-4 h-4" />
-                      ) : (
-                        <Volume2 className="w-4 h-4" />
-                      )}
-                    </button>
-                    {item.isCustom && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteCustom(item.id)}
-                        className="p-1.5 rounded-lg surface-2 text-rose-400"
-                        title="삭제"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                  <div className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
+                    {item.meaning} · [{item.pronunciation}]
                   </div>
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)] line-clamp-1">
-                  {stripStress(item.exampleRu)} — {item.exampleKo}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playRussianWordOrTeacherAudio(
+                        item.stressed,
+                        item.teacherAudio,
+                        settings.ttsRate
+                      )
+                    }
+                    className={`p-2 rounded-lg surface-2 ${
+                      item.teacherAudio ? 'text-emerald-400' : 'text-[var(--accent)]'
+                    }`}
+                  >
+                    {item.teacherAudio ? (
+                      <Mic className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
+                  {item.isCustom && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCustom(item.id)}
+                      className="p-2 rounded-lg surface-2 text-rose-400"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

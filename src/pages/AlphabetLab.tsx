@@ -1,6 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -8,7 +9,6 @@ import {
   MessageSquare,
   Mic,
   PenTool,
-  Send,
   Volume2,
 } from 'lucide-react';
 import {
@@ -51,11 +51,13 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 }) => {
   const lang = settings.language;
   const canvasRef = useRef<SPenCanvasHandle>(null);
-  const [submitToast, setSubmitToast] = useState<string | null>(null);
+
   const [mode, setMode] = useState<'practice' | 'quiz'>('practice');
   const [stageFilter, setStageFilter] = useState<AlphabetStage | 'all'>('same');
   const [selectedId, setSelectedId] = useState<string>(CYRILLIC_ALPHABET[0].id);
   const [traceTarget, setTraceTarget] = useState<'letter' | 'word'>('letter');
+  const [currentStrokeCount, setCurrentStrokeCount] = useState(0);
+  const [justSaved, setJustSaved] = useState(false);
 
   // Quiz state
   const [quizKind, setQuizKind] = useState<'cursive-to-print' | 'sound-to-letter'>('cursive-to-print');
@@ -81,41 +83,25 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
   const currentIdx = visibleLetters.findIndex((l) => l.id === currentLetter.id);
   const currentProgress = progressMap.get(currentLetter.id);
+  const masteredCount = letterProgress.filter((l) => l.mastered).length;
+
+  useEffect(() => {
+    setCurrentStrokeCount(0);
+    setJustSaved(false);
+  }, [currentLetter.id, traceTarget]);
 
   const teacherAudioForCurrent = useMemo(
     () => teacherLetterAudios.find((a) => a.letterId === currentLetter.id)?.audioDataUrl,
     [teacherLetterAudios, currentLetter.id]
   );
 
-  const latestFeedbackForCurrent = useMemo(
+  const latestSubmissionForCurrent = useMemo(
     () =>
       [...handwritingSubmissions]
-        .filter((s) => s.letterId === currentLetter.id && Boolean(s.teacherComment))
-        .sort((a, b) => (b.reviewedAt ?? b.createdAt).localeCompare(a.reviewedAt ?? a.createdAt))[0],
+        .filter((s) => s.letterId === currentLetter.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0],
     [handwritingSubmissions, currentLetter.id]
   );
-
-  const handleSubmitHandwriting = async () => {
-    const dataUrl = canvasRef.current?.exportSnapshot();
-    if (!dataUrl) {
-      setSubmitToast(
-        lang === 'ru' ? 'Сначала напишите букву на холсте!' : '먼저 캔버스에 글자를 써주세요!'
-      );
-      window.setTimeout(() => setSubmitToast(null), 2500);
-      return;
-    }
-
-    await db.handwritingSubmissions.put({
-      id: `hw-${currentLetter.id}-${Date.now()}`,
-      letterId: currentLetter.id,
-      imageDataUrl: dataUrl,
-      createdAt: new Date().toISOString(),
-    });
-    await recordActivity({ lettersPracticed: 1 });
-    onTriggerSync?.();
-    setSubmitToast(t(lang, 'handwritingSubmitted'));
-    window.setTimeout(() => setSubmitToast(null), 3000);
-  };
 
   const selectStage = (stage: AlphabetStage | 'all') => {
     setStageFilter(stage);
@@ -132,32 +118,37 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
     setSelectedId(visibleLetters[nextIdx].id);
   };
 
-  const handleStrokeComplete = async (strokeCount: number) => {
-    // Log a practice hit on the first stroke of each session on a letter
-    if (strokeCount === 1) {
-      const existing = progressMap.get(currentLetter.id);
-      const nextCount = (existing?.practicedCount ?? 0) + 1;
-      await db.letterProgress.put({
-        letterId: currentLetter.id,
-        practicedCount: nextCount,
-        mastered: existing?.mastered ?? nextCount >= 3,
-        lastPracticedAt: new Date().toISOString(),
-      });
-      await recordActivity({ lettersPracticed: 1 });
-    }
-  };
+  /**
+   * Unified Single Action:
+   * Saves handwriting snapshot (for Teacher Mode) + marks letter completed + updates progress!
+   */
+  const handleCompleteAndSave = async () => {
+    const now = new Date().toISOString();
+    const snapshot = canvasRef.current?.exportSnapshot();
 
-  const toggleMastered = async () => {
+    if (snapshot) {
+      await db.handwritingSubmissions.put({
+        id: `hw-${currentLetter.id}-${Date.now()}`,
+        letterId: currentLetter.id,
+        imageDataUrl: snapshot,
+        createdAt: now,
+      });
+    }
+
     const existing = progressMap.get(currentLetter.id);
     await db.letterProgress.put({
       letterId: currentLetter.id,
-      practicedCount: existing?.practicedCount ?? 0,
-      mastered: !existing?.mastered,
-      lastPracticedAt: new Date().toISOString(),
+      practicedCount: (existing?.practicedCount ?? 0) + 1,
+      mastered: true,
+      lastPracticedAt: now,
     });
+
+    await recordActivity({ lettersPracticed: 1 });
+    onTriggerSync?.();
+    setJustSaved(true);
   };
 
-  // Quiz question generator (stable per quizIdx)
+  // Quiz generator
   const quizData = useMemo(() => {
     const pool = visibleLetters.length >= 4 ? visibleLetters : CYRILLIC_ALPHABET;
     const target = pool[quizIdx % pool.length];
@@ -170,8 +161,8 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
       }
       offset++;
     }
-    const choices = [target, ...distractors].sort((a, b) =>
-      ((a.order * 13 + quizIdx) % 37) - ((b.order * 13 + quizIdx) % 37)
+    const choices = [target, ...distractors].sort(
+      (a, b) => ((a.order * 13 + quizIdx) % 37) - ((b.order * 13 + quizIdx) % 37)
     );
     return { target, choices };
   }, [quizIdx, visibleLetters]);
@@ -194,12 +185,12 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
   const ghostText =
     traceTarget === 'letter'
-      ? `${currentLetter.upper} ${currentLetter.lower}  ${currentLetter.lower}`
+      ? `${currentLetter.upper} ${currentLetter.lower}`
       : stripStress(currentLetter.example.stressed);
 
   return (
     <div className="h-full flex flex-col p-3 lg:p-5 gap-3 overflow-hidden">
-      {/* Top Stage Selector & Mode Switcher */}
+      {/* Top Bar: Stages + Progress + Mode */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {ALPHABET_STAGES.map((st) => (
@@ -225,45 +216,54 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                 : 'surface text-[var(--text-secondary)]'
             }`}
           >
-            전체 33자 (А–Я)
+            {t(lang, 'all33Letters')}
           </button>
         </div>
 
-        <div className="flex items-center gap-1 surface p-1 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setMode('practice')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition ${
-              mode === 'practice' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            <PenTool className="w-3.5 h-3.5" />
-            <span>S펜 필기체 연습</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('quiz')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition ${
-              mode === 'quiz' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-            <span>해독 퀴즈</span>
-          </button>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400">
+            {masteredCount} / {CYRILLIC_ALPHABET.length}{' '}
+            {lang === 'ru' ? 'изучено' : '완료'}
+          </span>
+          <div className="flex items-center gap-1 surface p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setMode('practice')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                mode === 'practice'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <PenTool className="w-3.5 h-3.5" />
+              <span>{t(lang, 'practiceTab')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('quiz')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                mode === 'quiz'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              <span>{t(lang, 'quizTab')}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Practice Mode: Galaxy Tab S7 FE Split Pane (Left Info + Letter Grid | Right S Pen Canvas) */}
       {mode === 'practice' ? (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          {/* LEFT PANE (5/12): Letter Selector + Card Details */}
+          {/* LEFT PANE (5/12): Clean Letter Strip + Essential Info */}
           <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
-            {/* Compact Letter Strip */}
+            {/* Letter Strip with Clear Checkmarks */}
             <div className="surface rounded-2xl p-3">
               <div className="flex flex-wrap gap-1.5">
                 {visibleLetters.map((l) => {
                   const active = l.id === currentLetter.id;
-                  const mastered = progressMap.get(l.id)?.mastered;
+                  const done = progressMap.get(l.id)?.mastered;
                   return (
                     <button
                       key={l.id}
@@ -272,14 +272,14 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                       className={`relative w-11 h-11 rounded-xl font-cyrillic text-base font-bold transition flex items-center justify-center ${
                         active
                           ? 'bg-[var(--accent)] text-white shadow-sm scale-105'
-                          : mastered
-                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                          : done
+                            ? 'bg-emerald-500/18 text-emerald-400 border border-emerald-500/40'
                             : 'surface-2 text-[var(--text-primary)] hover:border-[var(--accent)]'
                       }`}
                     >
                       {l.upper}
-                      {l.cursiveAlert && !active && (
-                        <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      {done && !active && (
+                        <Check className="w-3 h-3 absolute top-1 right-1 text-emerald-400" />
                       )}
                     </button>
                   );
@@ -287,21 +287,25 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
               </div>
             </div>
 
-            {/* Letter Detail Card */}
+            {/* Clean Letter Info Card */}
             <div className="surface rounded-2xl p-4 flex-1 flex flex-col justify-between gap-3">
               <div className="space-y-3">
-                {/* Print vs Cursive Showcase */}
+                {/* Print + Cursive + Sound */}
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
                     <div className="surface-2 rounded-2xl px-4 py-2.5 text-center">
-                      <div className="text-[10px] text-[var(--text-muted)] mb-0.5">인쇄체</div>
-                      <div className="font-cyrillic text-4xl font-bold leading-none">
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        {lang === 'ru' ? 'Печатная' : '인쇄체'}
+                      </div>
+                      <div className="font-cyrillic text-4xl font-bold leading-none mt-0.5">
                         {currentLetter.upper} {currentLetter.lower}
                       </div>
                     </div>
                     <div className="surface-2 rounded-2xl px-4 py-2.5 text-center border-[var(--accent)]/40">
-                      <div className="text-[10px] text-[var(--accent)] mb-0.5">필기체 (Пропись)</div>
-                      <div className="font-cursive-ru text-4xl leading-none text-[var(--accent)]">
+                      <div className="text-[10px] text-[var(--accent)]">
+                        {lang === 'ru' ? 'Пропись' : '필기체'}
+                      </div>
+                      <div className="font-cursive-ru text-4xl leading-none text-[var(--accent)] mt-0.5">
                         {currentLetter.upper} {currentLetter.lower}
                       </div>
                     </div>
@@ -316,16 +320,12 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                         speakRussian(currentLetter.example.stressed, settings.ttsRate);
                       }
                     }}
-                    className={`w-12 h-12 rounded-2xl flex items-center justify-center hover:opacity-90 active:scale-95 transition shrink-0 ${
+                    className={`w-12 h-12 rounded-2xl flex items-center justify-center active:scale-95 transition shrink-0 ${
                       teacherAudioForCurrent
                         ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
                         : 'bg-[var(--accent-soft)] text-[var(--accent)]'
                     }`}
-                    title={
-                      teacherAudioForCurrent
-                        ? t(lang, 'teacherVoiceBadge')
-                        : '예시 단어 발음 듣기'
-                    }
+                    title={t(lang, 'listenBtn')}
                   >
                     {teacherAudioForCurrent ? (
                       <Mic className="w-6 h-6" />
@@ -335,33 +335,12 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   </button>
                 </div>
 
-                {teacherAudioForCurrent && (
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">
-                    <Mic className="w-3.5 h-3.5" />
-                    <span>{t(lang, 'teacherVoiceBadge')}</span>
-                  </div>
-                )}
-
-                {latestFeedbackForCurrent?.teacherComment && (
-                  <div className="rounded-xl p-3 bg-emerald-500/12 border border-emerald-500/35 flex items-start gap-2 text-xs">
-                    <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-bold text-emerald-400">{t(lang, 'teacherCommentLabel')}</div>
-                      <div className="text-[var(--text-primary)] mt-0.5">
-                        {latestFeedbackForCurrent.teacherComment}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Pronunciation Box */}
+                {/* Sound & Tip */}
                 <div className="surface-2 rounded-xl p-3 space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-base font-bold text-[var(--text-primary)]">
-                      발음: {currentLetter.koreanSound}
-                    </span>
+                    <span className="text-base font-bold">{currentLetter.koreanSound}</span>
                     <span className="text-xs font-mono text-[var(--text-muted)]">
-                      {currentLetter.ipa} · 이름 «{currentLetter.name}»
+                      {currentLetter.ipa} · «{currentLetter.name}»
                     </span>
                   </div>
                   <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
@@ -369,21 +348,12 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   </p>
                 </div>
 
-                {/* Cursive Trap Alert */}
                 {currentLetter.cursiveAlert && (
-                  <div className="rounded-xl p-3 bg-amber-500/12 border border-amber-500/35 flex items-start gap-2.5 text-xs">
+                  <div className="rounded-xl p-3 bg-amber-500/12 border border-amber-500/35 flex items-start gap-2 text-xs">
                     <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <span className="text-amber-200/95 leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                      {currentLetter.cursiveAlert}
-                    </span>
+                    <span className="leading-relaxed">{currentLetter.cursiveAlert}</span>
                   </div>
                 )}
-
-                {/* S Pen Stroke Hint */}
-                <div className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  <span className="font-semibold text-[var(--text-primary)]">✍️ 필기 팁: </span>
-                  {currentLetter.strokeHint}
-                </div>
 
                 {/* Example Word */}
                 <div className="surface-2 rounded-xl p-3 flex items-center justify-between gap-2">
@@ -394,66 +364,76 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                         showStress={settings.showStress}
                         className="text-lg font-bold"
                       />
-                      <span className="font-cursive-ru text-xl text-[var(--text-secondary)]">
-                        {stripStress(currentLetter.example.stressed)}
+                      <span className="text-xs text-[var(--text-secondary)]">
+                        {currentLetter.example.meaning} [{currentLetter.example.pronunciation}]
                       </span>
-                    </div>
-                    <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      {currentLetter.example.meaning} [{currentLetter.example.pronunciation}]
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => speakRussian(currentLetter.example.stressed, 0.7)}
-                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]"
                   >
-                    0.7x 느리게
+                    0.7x
                   </button>
                 </div>
+
+                {/* Saved Handwriting Confirmation Thumbnail + Teacher Comment */}
+                {latestSubmissionForCurrent && (
+                  <div className="surface-2 rounded-xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-emerald-400 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {lang === 'ru'
+                          ? `Последний сохранённый почерк (${currentProgress?.practicedCount ?? 1}x)`
+                          : `최근 저장된 내 필기 (${currentProgress?.practicedCount ?? 1}회 완료)`}
+                      </span>
+                    </div>
+                    <img
+                      src={latestSubmissionForCurrent.imageDataUrl}
+                      alt="Saved handwriting"
+                      className="w-full h-20 object-contain rounded-lg bg-[#faf6ec] border border-[var(--border-subtle)]"
+                    />
+                    {latestSubmissionForCurrent.teacherComment && (
+                      <div className="rounded-lg p-2 bg-emerald-500/12 text-xs flex items-start gap-1.5">
+                        <MessageSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                        <span>
+                          <strong className="text-emerald-400">👩‍🏫 </strong>
+                          {latestSubmissionForCurrent.teacherComment}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* Bottom Controls: Prev / Mastered / Next */}
+              {/* Simple Prev / Next Navigation Only */}
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
                 <button
                   type="button"
                   onClick={() => stepLetter(-1)}
-                  className="flex items-center gap-1 px-3 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
+                  className="flex items-center gap-1 px-3.5 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
                 >
                   <ChevronLeft className="w-4 h-4" />
-                  이전
+                  {lang === 'ru' ? 'Назад' : '이전 글자'}
                 </button>
-
-                <button
-                  type="button"
-                  onClick={toggleMastered}
-                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
-                    currentProgress?.mastered
-                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                      : 'surface-2 text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>
-                    {currentProgress?.mastered
-                      ? `익힘 완료 (${currentProgress.practicedCount}회)`
-                      : `익힘 표시 (${currentProgress?.practicedCount ?? 0}회)`}
-                  </span>
-                </button>
-
+                <span className="text-xs text-[var(--text-muted)]">
+                  {currentIdx + 1} / {visibleLetters.length}
+                </span>
                 <button
                   type="button"
                   onClick={() => stepLetter(1)}
-                  className="flex items-center gap-1 px-3 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-95"
+                  className="flex items-center gap-1 px-3.5 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
                 >
-                  다음
+                  {lang === 'ru' ? 'Далее' : '다음 글자'}
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
           </div>
 
-          {/* RIGHT PANE (7/12): Full-size S Pen Propisi Canvas */}
-          <div className="lg:col-span-7 flex flex-col gap-2 min-h-[340px]">
+          {/* RIGHT PANE (7/12): S Pen Propisi Canvas + ONE Unified Submit/Done Button */}
+          <div className="lg:col-span-7 flex flex-col gap-2.5 min-h-[340px]">
             <div className="flex items-center justify-between px-1">
               <div className="flex items-center gap-1.5">
                 <button
@@ -465,7 +445,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
                   }`}
                 >
-                  글자 연습 ({currentLetter.upper} {currentLetter.lower})
+                  {lang === 'ru' ? 'Буква' : '글자 쓰기'} ({currentLetter.upper} {currentLetter.lower})
                 </button>
                 <button
                   type="button"
@@ -476,22 +456,18 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
                   }`}
                 >
-                  단어 연결 쓰기 ({stripStress(currentLetter.example.stressed)})
+                  {lang === 'ru' ? 'Слово' : '단어 쓰기'} ({stripStress(currentLetter.example.stressed)})
                 </button>
               </div>
-              <div className="flex items-center gap-2">
-                {submitToast && (
-                  <span className="text-xs font-semibold text-emerald-400">{submitToast}</span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleSubmitHandwriting()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/18 border border-emerald-500/40 text-emerald-400 text-xs font-semibold hover:bg-emerald-500/25 transition"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{t(lang, 'submitHandwriting')}</span>
-                </button>
-              </div>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {currentStrokeCount > 0
+                  ? lang === 'ru'
+                    ? `Написано штрихов: ${currentStrokeCount}`
+                    : `${currentStrokeCount}획 작성 중 · 다 쓰면 아래 완료 버튼!`
+                  : lang === 'ru'
+                    ? 'Обведите по образцу с S Pen'
+                    : '애니메이션을 보고 S펜으로 따라 써보세요'}
+              </span>
             </div>
 
             <div className="flex-1 min-h-0">
@@ -509,8 +485,48 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                 onToggleGuides={(v) => onUpdateSettings({ showPropisiGuides: v })}
                 ghostOpacity={settings.ghostOpacity}
                 resetKey={`${currentLetter.id}-${traceTarget}`}
-                onStrokeComplete={handleStrokeComplete}
+                onStrokeComplete={(cnt) => {
+                  setCurrentStrokeCount(cnt);
+                  setJustSaved(false);
+                }}
               />
+            </div>
+
+            {/* ONE UNIFIED SUBMIT / COMPLETE BAR */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              {!justSaved ? (
+                <button
+                  type="button"
+                  onClick={() => void handleCompleteAndSave()}
+                  className="flex-1 py-3.5 px-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition"
+                >
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>
+                    {lang === 'ru'
+                      ? 'Готово · Сохранить (и показать учителю)'
+                      : '작성 완료 · 저장하기 (진도 반영 & 선생님 공유)'}
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <div className="flex-1 py-3 px-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 font-bold text-sm flex items-center justify-center gap-2">
+                    <CheckCircle2 className="w-5 h-5" />
+                    <span>
+                      {lang === 'ru'
+                        ? `Буква ${currentLetter.upper} сохранена!`
+                        : `「${currentLetter.upper} ${currentLetter.lower}」 저장 완료!`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => stepLetter(1)}
+                    className="py-3 px-6 rounded-2xl bg-[var(--accent)] text-white font-bold text-sm flex items-center gap-1.5 shrink-0"
+                  >
+                    <span>{lang === 'ru' ? 'Следующая' : '다음 글자'}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -531,7 +547,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                     : 'text-[var(--text-secondary)]'
                 }`}
               >
-                필기체 → 인쇄체 해독
+                {lang === 'ru' ? 'Пропись → Печатная' : '필기체 → 인쇄체'}
               </button>
               <button
                 type="button"
@@ -545,11 +561,11 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                     : 'text-[var(--text-secondary)]'
                 }`}
               >
-                소리/발음 → 글자 찾기
+                {lang === 'ru' ? 'Звук → Буква' : '발음 → 글자 찾기'}
               </button>
             </div>
             <div className="text-xs font-semibold text-[var(--text-secondary)]">
-              정답률: {quizScore.correct} / {quizScore.total}
+              {quizScore.correct} / {quizScore.total}
             </div>
           </div>
 
@@ -557,7 +573,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
             {quizKind === 'cursive-to-print' ? (
               <div>
                 <div className="text-xs text-[var(--text-secondary)] mb-2">
-                  아래 러시아어 필기체는 어떤 글자일까요?
+                  {lang === 'ru' ? 'Какая это буква?' : '아래 필기체는 어떤 글자일까요?'}
                 </div>
                 <div className="font-cursive-ru text-8xl text-[var(--accent)] py-4">
                   {quizData.target.upper} {quizData.target.lower}
@@ -565,9 +581,6 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="text-xs text-[var(--text-secondary)]">
-                  발음 힌트와 예시를 듣고 해당하는 키릴 문자를 고르세요
-                </div>
                 <div className="text-3xl font-bold text-[var(--accent)]">
                   “{quizData.target.koreanSound}” ({quizData.target.ipa})
                 </div>
@@ -577,7 +590,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-sm font-semibold"
                 >
                   <Volume2 className="w-4 h-4" />
-                  <span>예시 단어 발음 듣기 ({quizData.target.example.meaning})</span>
+                  <span>{t(lang, 'listenBtn')}</span>
                 </button>
               </div>
             )}
@@ -611,7 +624,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   <strong className="text-[var(--text-primary)]">
                     {quizData.target.upper} {quizData.target.lower}
                   </strong>{' '}
-                  — 발음: {quizData.target.koreanSound} · 예시:{' '}
+                  — {quizData.target.koreanSound} ·{' '}
                   <RussianText text={quizData.target.example.stressed} showStress /> (
                   {quizData.target.example.meaning})
                 </div>
@@ -620,7 +633,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   onClick={nextQuiz}
                   className="px-5 py-2.5 rounded-xl bg-[var(--accent)] text-white text-sm font-semibold shrink-0"
                 >
-                  다음 문제 →
+                  {lang === 'ru' ? 'Дальше →' : '다음 문제 →'}
                 </button>
               </div>
             )}

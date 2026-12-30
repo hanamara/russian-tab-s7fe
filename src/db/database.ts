@@ -158,6 +158,42 @@ export function getTodayKey(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function readCachedRole(): UserRole | null {
+  try {
+    const val = localStorage.getItem('kirillitsa_role');
+    if (val === 'student' || val === 'teacher' || val === 'unset') return val;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function writeCachedRole(role: UserRole): void {
+  try {
+    localStorage.setItem('kirillitsa_role', role);
+  } catch {
+    // ignore
+  }
+}
+
+export function readCachedLanguage(): AppLanguage | null {
+  try {
+    const val = localStorage.getItem('kirillitsa_lang');
+    if (val === 'ko' || val === 'ru') return val;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function writeCachedLanguage(lang: AppLanguage): void {
+  try {
+    localStorage.setItem('kirillitsa_lang', lang);
+  } catch {
+    // ignore
+  }
+}
+
 export async function initializeDatabase(): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     try {
