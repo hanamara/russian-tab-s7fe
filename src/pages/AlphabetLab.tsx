@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   HelpCircle,
+  MessageSquare,
+  Mic,
   PenTool,
+  Send,
   Volume2,
 } from 'lucide-react';
 import {
@@ -15,24 +18,40 @@ import {
   type CyrillicLetter,
 } from '../data/alphabet';
 import { LETTER_STROKE_GUIDES } from '../data/strokePaths';
-import type { AppSettings, LetterProgress } from '../db/database';
+import type {
+  AppSettings,
+  HandwritingSubmission,
+  LetterProgress,
+  TeacherLetterAudio,
+} from '../db/database';
 import { db, recordActivity } from '../db/database';
+import { t } from '../i18n/translations';
+import { playAudioDataUrl } from '../lib/audio';
 import { speakRussian } from '../lib/tts';
 import { stripStress } from '../lib/stress';
 import { RussianText } from '../components/RussianText';
-import { SPenCanvas } from '../components/SPenCanvas';
+import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
 
 interface AlphabetLabProps {
   letterProgress: LetterProgress[];
+  teacherLetterAudios: TeacherLetterAudio[];
+  handwritingSubmissions: HandwritingSubmission[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onTriggerSync?: () => void;
 }
 
 export const AlphabetLab: React.FC<AlphabetLabProps> = ({
   letterProgress,
+  teacherLetterAudios,
+  handwritingSubmissions,
   settings,
   onUpdateSettings,
+  onTriggerSync,
 }) => {
+  const lang = settings.language;
+  const canvasRef = useRef<SPenCanvasHandle>(null);
+  const [submitToast, setSubmitToast] = useState<string | null>(null);
   const [mode, setMode] = useState<'practice' | 'quiz'>('practice');
   const [stageFilter, setStageFilter] = useState<AlphabetStage | 'all'>('same');
   const [selectedId, setSelectedId] = useState<string>(CYRILLIC_ALPHABET[0].id);
@@ -62,6 +81,41 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
   const currentIdx = visibleLetters.findIndex((l) => l.id === currentLetter.id);
   const currentProgress = progressMap.get(currentLetter.id);
+
+  const teacherAudioForCurrent = useMemo(
+    () => teacherLetterAudios.find((a) => a.letterId === currentLetter.id)?.audioDataUrl,
+    [teacherLetterAudios, currentLetter.id]
+  );
+
+  const latestFeedbackForCurrent = useMemo(
+    () =>
+      [...handwritingSubmissions]
+        .filter((s) => s.letterId === currentLetter.id && Boolean(s.teacherComment))
+        .sort((a, b) => (b.reviewedAt ?? b.createdAt).localeCompare(a.reviewedAt ?? a.createdAt))[0],
+    [handwritingSubmissions, currentLetter.id]
+  );
+
+  const handleSubmitHandwriting = async () => {
+    const dataUrl = canvasRef.current?.exportSnapshot();
+    if (!dataUrl) {
+      setSubmitToast(
+        lang === 'ru' ? 'Сначала напишите букву на холсте!' : '먼저 캔버스에 글자를 써주세요!'
+      );
+      window.setTimeout(() => setSubmitToast(null), 2500);
+      return;
+    }
+
+    await db.handwritingSubmissions.put({
+      id: `hw-${currentLetter.id}-${Date.now()}`,
+      letterId: currentLetter.id,
+      imageDataUrl: dataUrl,
+      createdAt: new Date().toISOString(),
+    });
+    await recordActivity({ lettersPracticed: 1 });
+    onTriggerSync?.();
+    setSubmitToast(t(lang, 'handwritingSubmitted'));
+    window.setTimeout(() => setSubmitToast(null), 3000);
+  };
 
   const selectStage = (stage: AlphabetStage | 'all') => {
     setStageFilter(stage);
@@ -255,13 +309,50 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => speakRussian(currentLetter.example.stressed, settings.ttsRate)}
-                    className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center hover:opacity-90 active:scale-95 transition shrink-0"
-                    title="예시 단어 발음 듣기"
+                    onClick={() => {
+                      if (teacherAudioForCurrent) {
+                        void playAudioDataUrl(teacherAudioForCurrent, 1.0);
+                      } else {
+                        speakRussian(currentLetter.example.stressed, settings.ttsRate);
+                      }
+                    }}
+                    className={`w-12 h-12 rounded-2xl flex items-center justify-center hover:opacity-90 active:scale-95 transition shrink-0 ${
+                      teacherAudioForCurrent
+                        ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
+                        : 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                    }`}
+                    title={
+                      teacherAudioForCurrent
+                        ? t(lang, 'teacherVoiceBadge')
+                        : '예시 단어 발음 듣기'
+                    }
                   >
-                    <Volume2 className="w-6 h-6" />
+                    {teacherAudioForCurrent ? (
+                      <Mic className="w-6 h-6" />
+                    ) : (
+                      <Volume2 className="w-6 h-6" />
+                    )}
                   </button>
                 </div>
+
+                {teacherAudioForCurrent && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>{t(lang, 'teacherVoiceBadge')}</span>
+                  </div>
+                )}
+
+                {latestFeedbackForCurrent?.teacherComment && (
+                  <div className="rounded-xl p-3 bg-emerald-500/12 border border-emerald-500/35 flex items-start gap-2 text-xs">
+                    <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold text-emerald-400">{t(lang, 'teacherCommentLabel')}</div>
+                      <div className="text-[var(--text-primary)] mt-0.5">
+                        {latestFeedbackForCurrent.teacherComment}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Pronunciation Box */}
                 <div className="surface-2 rounded-xl p-3 space-y-1">
@@ -388,13 +479,24 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   단어 연결 쓰기 ({stripStress(currentLetter.example.stressed)})
                 </button>
               </div>
-              <span className="text-[11px] text-[var(--text-muted)]">
-                65° 기울기선에 맞춰 S펜으로 따라 써보세요
-              </span>
+              <div className="flex items-center gap-2">
+                {submitToast && (
+                  <span className="text-xs font-semibold text-emerald-400">{submitToast}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSubmitHandwriting()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/18 border border-emerald-500/40 text-emerald-400 text-xs font-semibold hover:bg-emerald-500/25 transition"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'submitHandwriting')}</span>
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 min-h-0">
               <SPenCanvas
+                ref={canvasRef}
                 ghostText={traceTarget === 'word' ? ghostText : ''}
                 ghostCursive
                 ghostFontSize={traceTarget === 'letter' ? 148 : 96}

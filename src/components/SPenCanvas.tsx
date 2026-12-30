@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   Eraser,
   Grid,
@@ -82,7 +82,12 @@ function isPenSideButtonPressed(e: PointerEvent | React.PointerEvent): boolean {
   );
 }
 
-export const SPenCanvas: React.FC<SPenCanvasProps> = ({
+export interface SPenCanvasHandle {
+  exportSnapshot: () => string | null;
+  hasStrokes: () => boolean;
+}
+
+export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
   ghostText = '',
   ghostCursive = true,
   ghostFontSize = 132,
@@ -96,7 +101,7 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
   onStrokeComplete,
   compact = false,
   placeholderHint = 'S펜으로 여기에 자유롭게 써보세요 (사이드 버튼 = 지우개)',
-}) => {
+}, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const eraserRingRef = useRef<HTMLDivElement>(null);
@@ -431,6 +436,60 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
     setStrokeCount(0);
     redrawAll();
   };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      hasStrokes: () => strokesRef.current.length > 0,
+      exportSnapshot: () => {
+        const src = canvasRef.current;
+        if (!src || strokesRef.current.length === 0) return null;
+        // Composite onto a clean paper-toned snapshot with Propisi lines (~520x280) for fast Gist sync
+        const out = document.createElement('canvas');
+        out.width = 520;
+        out.height = 280;
+        const ctx = out.getContext('2d');
+        if (!ctx) return null;
+
+        // Warm paper background so dark or light strokes are always clearly readable by the teacher
+        ctx.fillStyle = '#faf6ec';
+        ctx.fillRect(0, 0, out.width, out.height);
+
+        // Subtle Propisi horizontal guides
+        ctx.strokeStyle = 'rgba(44, 90, 160, 0.22)';
+        ctx.lineWidth = 1;
+        [0.24, 0.44, 0.84].forEach((ratio) => {
+          ctx.beginPath();
+          ctx.moveTo(0, out.height * ratio);
+          ctx.lineTo(out.width, out.height * ratio);
+          ctx.stroke();
+        });
+        ctx.strokeStyle = 'rgba(44, 90, 160, 0.48)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, out.height * 0.66);
+        ctx.lineTo(out.width, out.height * 0.66);
+        ctx.stroke();
+
+        // Draw user's strokes scaled cleanly, tinting light-mode/dark-mode white ink into crisp dark ink
+        const temp = document.createElement('canvas');
+        temp.width = out.width;
+        temp.height = out.height;
+        const tctx = temp.getContext('2d');
+        if (tctx) {
+          tctx.drawImage(src, 0, 0, out.width, out.height);
+          // Re-color white ink (#f1f5f9) to navy ink on paper snapshot so dark-mode writing stays visible
+          tctx.globalCompositeOperation = 'source-in';
+          tctx.fillStyle = '#1d4ed8';
+          tctx.fillRect(0, 0, out.width, out.height);
+          ctx.drawImage(temp, 0, 0);
+        }
+
+        return out.toDataURL('image/webp', 0.78);
+      },
+    }),
+    []
+  );
 
   const toggleGuides = () => {
     const next = !localGuides;
@@ -793,4 +852,6 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
       </div>
     </div>
   );
-};
+});
+
+SPenCanvas.displayName = 'SPenCanvas';

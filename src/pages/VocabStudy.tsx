@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Award,
   BookOpen,
   CheckCircle2,
   Eye,
   EyeOff,
   List,
+  Mic,
   Plus,
   Search,
   Sparkles,
@@ -18,6 +20,8 @@ import {
   type AppSettings,
   type VocabRecord,
 } from '../db/database';
+import { t } from '../i18n/translations';
+import { playRussianWordOrTeacherAudio } from '../lib/audio';
 import {
   createNewFsrsCard,
   getSchedulingPreview,
@@ -25,24 +29,27 @@ import {
   State,
   type Card,
 } from '../lib/fsrs';
-import { speakRussian } from '../lib/tts';
 import { stripStress } from '../lib/stress';
 import { GenderBadge, RussianText } from '../components/RussianText';
 import { SPenCanvas } from '../components/SPenCanvas';
+import { ThreeStepWordStudio } from '../components/ThreeStepWordStudio';
 
 interface VocabStudyProps {
   vocab: VocabRecord[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onTriggerSync?: () => void;
 }
 
 export const VocabStudy: React.FC<VocabStudyProps> = ({
   vocab,
   settings,
   onUpdateSettings,
+  onTriggerSync,
 }) => {
+  const lang = settings.language;
   const [selectedDeckId, setSelectedDeckId] = useState<string>('all');
-  const [viewMode, setViewMode] = useState<'study' | 'browse'>('study');
+  const [viewMode, setViewMode] = useState<'study' | '3step' | 'browse'>('study');
   const [direction, setDirection] = useState<'ru-ko' | 'ko-ru'>('ru-ko');
   const [revealed, setRevealed] = useState(false);
   const [showCursiveGhost, setShowCursiveGhost] = useState(true);
@@ -68,34 +75,42 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
   const deckStats = useMemo(() => {
     const map = new Map<string, { total: number; due: number }>();
     let allDue = 0;
+    let teacherTotal = 0;
+    let teacherDue = 0;
     for (const v of vocab) {
       const curr = map.get(v.deckId) ?? { total: 0, due: 0 };
       curr.total++;
-      if (isCardDue(v.card, now)) {
+      const due = isCardDue(v.card, now);
+      if (due) {
         curr.due++;
         allDue++;
+      }
+      if (v.addedBy === 'teacher') {
+        teacherTotal++;
+        if (due) teacherDue++;
       }
       map.set(v.deckId, curr);
     }
     map.set('all', { total: vocab.length, due: allDue });
+    map.set('teacher', { total: teacherTotal, due: teacherDue });
     return map;
   }, [vocab, sessionReviewed]);
 
-  const studyQueue = useMemo(() => {
-    const filtered =
-      selectedDeckId === 'all'
-        ? vocab
-        : vocab.filter((v) => v.deckId === selectedDeckId);
+  const deckWords = useMemo(() => {
+    if (selectedDeckId === 'all') return vocab;
+    if (selectedDeckId === 'teacher') return vocab.filter((v) => v.addedBy === 'teacher');
+    return vocab.filter((v) => v.deckId === selectedDeckId);
+  }, [vocab, selectedDeckId]);
 
-    const due = filtered.filter((v) => isCardDue(v.card, new Date()));
-    // Prioritize learning/review cards first, then new cards
+  const studyQueue = useMemo(() => {
+    const due = deckWords.filter((v) => isCardDue(v.card, new Date()));
     return due.sort((a, b) => {
       const aIsNew = a.card.state === State.New ? 1 : 0;
       const bIsNew = b.card.state === State.New ? 1 : 0;
       if (aIsNew !== bIsNew) return aIsNew - bIsNew;
       return new Date(a.card.due).getTime() - new Date(b.card.due).getTime();
     });
-  }, [vocab, selectedDeckId, sessionReviewed]);
+  }, [deckWords, sessionReviewed]);
 
   const currentCard = studyQueue[0] ?? null;
 
@@ -110,13 +125,11 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
     await recordActivity({ reviewsCount: 1 });
     setRevealed(false);
     setSessionReviewed((n) => n + 1);
+    onTriggerSync?.();
   };
 
   const filteredBrowseList = useMemo(() => {
-    const base =
-      selectedDeckId === 'all'
-        ? vocab
-        : vocab.filter((v) => v.deckId === selectedDeckId);
+    const base = deckWords;
     const q = searchQuery.trim().toLowerCase();
     if (!q) return base;
     return base.filter(
@@ -125,7 +138,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
         v.meaning.toLowerCase().includes(q) ||
         v.pronunciation.toLowerCase().includes(q)
     );
-  }, [vocab, selectedDeckId, searchQuery]);
+  }, [deckWords, searchQuery]);
 
   const handleAddCustomWord = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,8 +199,24 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                 : 'surface text-[var(--text-secondary)]'
             }`}
           >
-            <span>전체</span>
+            <span>{lang === 'ru' ? 'Все' : '전체'}</span>
             <span className="opacity-80">({deckStats.get('all')?.due ?? 0})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDeckId('teacher');
+              setRevealed(false);
+            }}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 transition ${
+              selectedDeckId === 'teacher'
+                ? 'bg-emerald-500 text-white'
+                : 'surface border-emerald-500/35 text-emerald-400'
+            }`}
+          >
+            <span>👩‍🏫 {t(lang, 'teacherDeckTitle')}</span>
+            <span className="opacity-85">({deckStats.get('teacher')?.total ?? 0})</span>
           </button>
 
           {VOCAB_DECKS.map((deck) => {
@@ -245,7 +274,17 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
               }`}
             >
               <BookOpen className="w-3.5 h-3.5" />
-              <span>FSRS 복습</span>
+              <span>{t(lang, 'vocabModeFsrs')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('3step')}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                viewMode === '3step' ? 'bg-emerald-500 text-white' : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" />
+              <span>{t(lang, 'vocabMode3Step')}</span>
             </button>
             <button
               type="button"
@@ -255,13 +294,20 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
               }`}
             >
               <List className="w-3.5 h-3.5" />
-              <span>목록·추가</span>
+              <span>{t(lang, 'vocabModeBrowse')}</span>
             </button>
           </div>
         </div>
       </div>
 
-      {viewMode === 'study' ? (
+      {viewMode === '3step' ? (
+        <ThreeStepWordStudio
+          words={deckWords}
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+          onTriggerSync={onTriggerSync}
+        />
+      ) : viewMode === 'study' ? (
         currentCard ? (
           /* Tab S7 FE Split Pane: Left Flashcard | Right S Pen Writing Pad */
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
@@ -301,18 +347,42 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => speakRussian(currentCard.stressed, settings.ttsRate)}
-                        className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-sm font-semibold hover:opacity-90 active:scale-95 transition"
+                        onClick={() =>
+                          playRussianWordOrTeacherAudio(
+                            currentCard.stressed,
+                            currentCard.teacherAudio,
+                            settings.ttsRate
+                          )
+                        }
+                        className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold hover:opacity-90 active:scale-95 transition ${
+                          currentCard.teacherAudio
+                            ? 'bg-emerald-500/18 text-emerald-400 border border-emerald-500/35'
+                            : 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        }`}
                       >
-                        <Volume2 className="w-4 h-4" />
-                        <span>발음 듣기</span>
+                        {currentCard.teacherAudio ? (
+                          <Mic className="w-4 h-4" />
+                        ) : (
+                          <Volume2 className="w-4 h-4" />
+                        )}
+                        <span>
+                          {currentCard.teacherAudio
+                            ? t(lang, 'teacherVoiceBadge')
+                            : t(lang, 'listenBtn')}
+                        </span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => speakRussian(currentCard.stressed, 0.65)}
+                        onClick={() =>
+                          playRussianWordOrTeacherAudio(
+                            currentCard.stressed,
+                            currentCard.teacherAudio,
+                            0.65
+                          )
+                        }
                         className="px-3 py-2 rounded-xl surface-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
-                        0.65x 천천히
+                        0.65x
                       </button>
                     </div>
                   </>
@@ -325,7 +395,13 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                     {!revealed && (
                       <button
                         type="button"
-                        onClick={() => speakRussian(currentCard.stressed, settings.ttsRate)}
+                        onClick={() =>
+                          playRussianWordOrTeacherAudio(
+                            currentCard.stressed,
+                            currentCard.teacherAudio,
+                            settings.ttsRate
+                          )
+                        }
                         className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl surface-2 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
                       >
                         <Volume2 className="w-3.5 h-3.5" />
@@ -352,7 +428,13 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => speakRussian(currentCard.stressed, settings.ttsRate)}
+                          onClick={() =>
+                            playRussianWordOrTeacherAudio(
+                              currentCard.stressed,
+                              currentCard.teacherAudio,
+                              settings.ttsRate
+                            )
+                          }
                           className="p-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]"
                         >
                           <Volume2 className="w-5 h-5" />
@@ -388,7 +470,9 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => speakRussian(currentCard.exampleRu, settings.ttsRate)}
+                        onClick={() =>
+                          playRussianWordOrTeacherAudio(currentCard.exampleRu, undefined, settings.ttsRate)
+                        }
                         className="p-2 rounded-lg bg-[var(--bg-surface)] text-[var(--accent)] shrink-0"
                         title="예문 듣기"
                       >
@@ -611,10 +695,22 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => speakRussian(item.stressed, settings.ttsRate)}
-                      className="p-1.5 rounded-lg surface-2 text-[var(--accent)]"
+                      onClick={() =>
+                        playRussianWordOrTeacherAudio(
+                          item.stressed,
+                          item.teacherAudio,
+                          settings.ttsRate
+                        )
+                      }
+                      className={`p-1.5 rounded-lg surface-2 ${
+                        item.teacherAudio ? 'text-emerald-400' : 'text-[var(--accent)]'
+                      }`}
                     >
-                      <Volume2 className="w-4 h-4" />
+                      {item.teacherAudio ? (
+                        <Mic className="w-4 h-4" />
+                      ) : (
+                        <Volume2 className="w-4 h-4" />
+                      )}
                     </button>
                     {item.isCustom && (
                       <button

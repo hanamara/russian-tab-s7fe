@@ -15,7 +15,7 @@ import {
   type CaseType,
   type DrillCategory,
 } from '../data/grammar';
-import { recordActivity, type AppSettings } from '../db/database';
+import { recordActivity, recordGrammarAttempt, type AppSettings } from '../db/database';
 import { normalizeRussianInput, stripStress } from '../lib/stress';
 import { speakRussian } from '../lib/tts';
 import { GenderBadge, RussianText } from '../components/RussianText';
@@ -26,6 +26,7 @@ interface GrammarDrillProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onOpenCheatSheet: () => void;
+  onTriggerSync?: () => void;
 }
 
 const CASE_FILTERS: { id: CaseType | 'all'; label: string }[] = [
@@ -41,6 +42,7 @@ export const GrammarDrill: React.FC<GrammarDrillProps> = ({
   settings,
   onUpdateSettings,
   onOpenCheatSheet,
+  onTriggerSync,
 }) => {
   const [category, setCategory] = useState<DrillCategory>('gender');
   const [caseFilter, setCaseFilter] = useState<CaseType | 'all'>('all');
@@ -93,6 +95,8 @@ export const GrammarDrill: React.FC<GrammarDrillProps> = ({
       total: s.total + 1,
     }));
     await recordActivity({ grammarSolved: 1 });
+    await recordGrammarAttempt(category, ok);
+    onTriggerSync?.();
   };
 
   const nextQuestion = () => {

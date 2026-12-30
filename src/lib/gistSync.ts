@@ -1,0 +1,485 @@
+import {
+  db,
+  DEFAULT_GRAMMAR_SUMMARY,
+  type AppNotification,
+  type DailyActivity,
+  type GrammarSummary,
+  type HandwritingSubmission,
+  type LetterProgress,
+  type MasteryStep,
+  type SyncConfig,
+  type VocabRecord,
+} from '../db/database';
+import { CYRILLIC_ALPHABET } from '../data/alphabet';
+import type { Gender, PartOfSpeech } from '../data/vocabulary';
+import { createNewFsrsCard } from './fsrs';
+
+const GITHUB_API = 'https://api.github.com/gists';
+
+export interface SyncedVocabSummary {
+  id: string;
+  deckId: string;
+  stressed: string;
+  meaning: string;
+  addedBy?: 'builtin' | 'student' | 'teacher';
+  masteryStep: MasteryStep;
+  state: number;
+  reps: number;
+  lapses: number;
+  due: string;
+  pronunciationScore?: number;
+  studentAudio?: string;
+}
+
+export interface StudentProgressPayload {
+  updatedAt: string;
+  dailyActivity: DailyActivity[];
+  letterProgress: LetterProgress[];
+  grammarSummary: GrammarSummary;
+  vocabProgress: SyncedVocabSummary[];
+}
+
+export interface HandwritingPayload {
+  updatedAt: string;
+  submissions: HandwritingSubmission[];
+}
+
+export interface TeacherCustomWord {
+  id: string;
+  deckId: string;
+  stressed: string;
+  pronunciation: string;
+  meaning: string;
+  pos: PartOfSpeech;
+  gender: Gender;
+  note?: string;
+  exampleRu: string;
+  exampleKo: string;
+  teacherAudio?: string;
+  createdAt: string;
+}
+
+export interface TeacherPackPayload {
+  updatedAt: string;
+  generalNote?: {
+    text: string;
+    updatedAt: string;
+  };
+  customWords: TeacherCustomWord[];
+  wordAudioOverrides: Record<string, { audioDataUrl: string; updatedAt: string }>;
+  letterAudio: Record<string, { audioDataUrl: string; updatedAt: string }>;
+  handwritingReviews: Record<
+    string,
+    {
+      teacherComment: string;
+      teacherRating?: 'great' | 'good' | 'practice';
+      reviewedAt: string;
+    }
+  >;
+}
+
+export interface FullGistState {
+  studentProgress: StudentProgressPayload;
+  handwriting: HandwritingPayload;
+  teacherPack: TeacherPackPayload;
+}
+
+const EMPTY_STUDENT_PROGRESS: StudentProgressPayload = {
+  updatedAt: '',
+  dailyActivity: [],
+  letterProgress: [],
+  grammarSummary: DEFAULT_GRAMMAR_SUMMARY,
+  vocabProgress: [],
+};
+
+const EMPTY_HANDWRITING: HandwritingPayload = {
+  updatedAt: '',
+  submissions: [],
+};
+
+const EMPTY_TEACHER_PACK: TeacherPackPayload = {
+  updatedAt: '',
+  customWords: [],
+  wordAudioOverrides: {},
+  letterAudio: {},
+  handwritingReviews: {},
+};
+
+function authHeaders(token: string): HeadersInit {
+  return {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token.trim()}`,
+    'Content-Type': 'application/json',
+  };
+}
+
+async function parseGistFile<T>(
+  files: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>,
+  filename: string,
+  fallback: T
+): Promise<T> {
+  const f = files[filename];
+  if (!f) return fallback;
+  let raw = f.content ?? '';
+  if (f.truncated && f.raw_url) {
+    const res = await fetch(f.raw_url);
+    if (res.ok) raw = await res.text();
+  }
+  if (!raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Creates a private (unlisted) GitHub Gist to serve as the 2-person sync store.
+ */
+export async function createNewSyncGist(token: string): Promise<string> {
+  const now = new Date().toISOString();
+  const res = await fetch(GITHUB_API, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({
+      description: 'Kirillitsa Studio (Russian Tab S7 FE) 2-Person Study Sync',
+      public: false,
+      files: {
+        'student_progress.json': {
+          content: JSON.stringify({ ...EMPTY_STUDENT_PROGRESS, updatedAt: now }, null, 2),
+        },
+        'handwriting_submissions.json': {
+          content: JSON.stringify({ ...EMPTY_HANDWRITING, updatedAt: now }, null, 2),
+        },
+        'teacher_pack.json': {
+          content: JSON.stringify({ ...EMPTY_TEACHER_PACK, updatedAt: now }, null, 2),
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Gist 생성 실패 (${res.status}): 토큰에 gist 권한이 있는지 확인해 주세요. ${text.slice(0, 120)}`);
+  }
+
+  const data = (await res.json()) as { id: string };
+  return data.id;
+}
+
+/**
+ * Fetches all 3 sync files from the shared private Gist.
+ */
+export async function fetchFullGistState(config: SyncConfig): Promise<FullGistState> {
+  const res = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    headers: authHeaders(config.token),
+    cache: 'no-store',
+  });
+
+  if (!res.ok) {
+    throw new Error(`동기화 불러오기 실패 (${res.status}): Gist ID 또는 토큰을 확인해 주세요.`);
+  }
+
+  const gist = (await res.json()) as {
+    files: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
+  };
+
+  const [studentProgress, handwriting, teacherPack] = await Promise.all([
+    parseGistFile(gist.files, 'student_progress.json', EMPTY_STUDENT_PROGRESS),
+    parseGistFile(gist.files, 'handwriting_submissions.json', EMPTY_HANDWRITING),
+    parseGistFile(gist.files, 'teacher_pack.json', EMPTY_TEACHER_PACK),
+  ]);
+
+  return { studentProgress, handwriting, teacherPack };
+}
+
+/**
+ * Student Sync:
+ * 1) Pulls `teacher_pack.json` and merges any new words, native audio, or feedback (+ creates notifications!).
+ * 2) Pushes local `student_progress.json` and `handwriting_submissions.json` (never overwrites `teacher_pack.json`).
+ */
+export async function syncAsStudent(config: SyncConfig): Promise<{
+  newNotifications: number;
+  syncedAt: string;
+}> {
+  const remote = await fetchFullGistState(config);
+  const teacherPack = remote.teacherPack;
+  let newNotifications = 0;
+
+  const existingNotifications = await db.notifications.toArray();
+  const notifIds = new Set(existingNotifications.map((n) => n.id));
+
+  const addNotifIfNew = async (notif: AppNotification) => {
+    if (notifIds.has(notif.id)) return;
+    notifIds.add(notif.id);
+    await db.notifications.put(notif);
+    newNotifications++;
+  };
+
+  // 1a. Merge Teacher Custom Words
+  for (const tw of teacherPack.customWords ?? []) {
+    const existing = await db.vocab.get(tw.id);
+    if (!existing) {
+      const record: VocabRecord = {
+        id: tw.id,
+        deckId: tw.deckId || 'teacher',
+        stressed: tw.stressed,
+        pronunciation: tw.pronunciation || '원어민 녹음 참고',
+        meaning: tw.meaning,
+        pos: tw.pos || 'noun',
+        gender: tw.gender || 'none',
+        note: tw.note,
+        exampleRu: tw.exampleRu || tw.stressed,
+        exampleKo: tw.exampleKo || tw.meaning,
+        isCustom: true,
+        addedBy: 'teacher',
+        masteryStep: 1,
+        teacherAudio: tw.teacherAudio,
+        updatedAt: tw.createdAt,
+        card: createNewFsrsCard(new Date()),
+      };
+      await db.vocab.put(record);
+      await addNotifIfNew({
+        id: `word-${tw.id}`,
+        type: 'word',
+        titleKo: `선생님이 새 단어를 추가했어요: ${tw.stressed}`,
+        titleRu: `Учитель добавил слово: ${tw.stressed}`,
+        body: `${tw.meaning}${tw.teacherAudio ? ' (🎙 원어민 발음 포함)' : ''}`,
+        targetTab: 'vocab',
+        targetId: tw.id,
+        createdAt: tw.createdAt || new Date().toISOString(),
+        read: false,
+      });
+    } else if (tw.teacherAudio && tw.teacherAudio !== existing.teacherAudio) {
+      await db.vocab.update(tw.id, { teacherAudio: tw.teacherAudio });
+      await addNotifIfNew({
+        id: `word-audio-${tw.id}-${tw.createdAt}`,
+        type: 'audio',
+        titleKo: `원어민 발음이 등록됐어요: ${tw.stressed}`,
+        titleRu: `Добавлена озвучка слова: ${tw.stressed}`,
+        body: tw.meaning,
+        targetTab: 'vocab',
+        targetId: tw.id,
+        createdAt: tw.createdAt || new Date().toISOString(),
+        read: false,
+      });
+    }
+  }
+
+  // 1b. Merge Teacher Audio Overrides on existing words
+  for (const [wordId, info] of Object.entries(teacherPack.wordAudioOverrides ?? {})) {
+    const existing = await db.vocab.get(wordId);
+    if (existing && info.audioDataUrl && existing.teacherAudio !== info.audioDataUrl) {
+      await db.vocab.update(wordId, {
+        teacherAudio: info.audioDataUrl,
+        updatedAt: info.updatedAt,
+      });
+      await addNotifIfNew({
+        id: `override-audio-${wordId}-${info.updatedAt}`,
+        type: 'audio',
+        titleKo: `단어 원어민 발음 도착: ${existing.stressed}`,
+        titleRu: `Учитель озвучил слово: ${existing.stressed}`,
+        body: `${existing.meaning} — 이제 선생님 목소리로 들어보세요!`,
+        targetTab: 'vocab',
+        targetId: wordId,
+        createdAt: info.updatedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 1c. Merge Teacher Native Letter Audio
+  for (const [letterId, info] of Object.entries(teacherPack.letterAudio ?? {})) {
+    const existing = await db.teacherLetterAudio.get(letterId);
+    if (!existing || existing.updatedAt !== info.updatedAt) {
+      await db.teacherLetterAudio.put({
+        letterId,
+        audioDataUrl: info.audioDataUrl,
+        updatedAt: info.updatedAt,
+      });
+      const letterObj = CYRILLIC_ALPHABET.find((l) => l.id === letterId);
+      const label = letterObj ? `${letterObj.upper} ${letterObj.lower}` : letterId;
+      await addNotifIfNew({
+        id: `letter-audio-${letterId}-${info.updatedAt}`,
+        type: 'audio',
+        titleKo: `알파벳 원어민 발음 도착: ${label}`,
+        titleRu: `Учитель озвучил букву: ${label}`,
+        body: `필기체 랩에서 ${label} 원어민 발음을 들어보세요!`,
+        targetTab: 'alphabet',
+        targetId: letterId,
+        createdAt: info.updatedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 1d. Merge Teacher Handwriting Reviews
+  for (const [subId, rev] of Object.entries(teacherPack.handwritingReviews ?? {})) {
+    const existing = await db.handwritingSubmissions.get(subId);
+    if (existing && existing.reviewedAt !== rev.reviewedAt) {
+      await db.handwritingSubmissions.update(subId, {
+        teacherComment: rev.teacherComment,
+        teacherRating: rev.teacherRating,
+        reviewedAt: rev.reviewedAt,
+      });
+      const letterObj = CYRILLIC_ALPHABET.find((l) => l.id === existing.letterId);
+      const label = letterObj ? `${letterObj.upper} ${letterObj.lower}` : existing.letterId;
+      await addNotifIfNew({
+        id: `hw-review-${subId}-${rev.reviewedAt}`,
+        type: 'feedback',
+        titleKo: `선생님이 필기(${label})에 피드백을 남겼어요!`,
+        titleRu: `Комментарий учителя к букве ${label}`,
+        body: rev.teacherComment,
+        targetTab: 'alphabet',
+        targetId: existing.letterId,
+        createdAt: rev.reviewedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 1e. Merge General Teacher Note
+  if (teacherPack.generalNote?.text) {
+    const currentSettings = await db.settings.get('default');
+    if (currentSettings && currentSettings.teacherGeneralNoteAt !== teacherPack.generalNote.updatedAt) {
+      await db.settings.update('default', {
+        teacherGeneralNote: teacherPack.generalNote.text,
+        teacherGeneralNoteAt: teacherPack.generalNote.updatedAt,
+      });
+      await addNotifIfNew({
+        id: `general-note-${teacherPack.generalNote.updatedAt}`,
+        type: 'feedback',
+        titleKo: '선생님이 새 응원·피드백 메시지를 보냈어요',
+        titleRu: 'Новое сообщение от учителя',
+        body: teacherPack.generalNote.text,
+        targetTab: 'dashboard',
+        createdAt: teacherPack.generalNote.updatedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 2. Push Student Progress + Handwriting Submissions
+  const [vocab, letterProgress, dailyActivity, grammarSummary, submissions] = await Promise.all([
+    db.vocab.toArray(),
+    db.letterProgress.toArray(),
+    db.dailyActivity.toArray(),
+    db.grammarSummary.get('summary'),
+    db.handwritingSubmissions.orderBy('createdAt').reverse().limit(40).toArray(),
+  ]);
+
+  const syncedAt = new Date().toISOString();
+  const progressPayload: StudentProgressPayload = {
+    updatedAt: syncedAt,
+    dailyActivity,
+    letterProgress,
+    grammarSummary: grammarSummary ?? DEFAULT_GRAMMAR_SUMMARY,
+    vocabProgress: vocab.map((v) => ({
+      id: v.id,
+      deckId: v.deckId,
+      stressed: v.stressed,
+      meaning: v.meaning,
+      addedBy: v.addedBy,
+      masteryStep: v.masteryStep ?? 1,
+      state: v.card.state,
+      reps: v.card.reps,
+      lapses: v.card.lapses,
+      due: v.card.due instanceof Date ? v.card.due.toISOString() : String(v.card.due),
+      pronunciationScore: v.pronunciationScore,
+      studentAudio: v.studentAudio,
+    })),
+  };
+
+  const handwritingPayload: HandwritingPayload = {
+    updatedAt: syncedAt,
+    submissions,
+  };
+
+  const patchRes = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    method: 'PATCH',
+    headers: authHeaders(config.token),
+    body: JSON.stringify({
+      files: {
+        'student_progress.json': { content: JSON.stringify(progressPayload) },
+        'handwriting_submissions.json': { content: JSON.stringify(handwritingPayload) },
+      },
+    }),
+  });
+
+  if (!patchRes.ok) {
+    throw new Error(`학생 진척도 업로드 실패 (${patchRes.status})`);
+  }
+
+  const s = await db.settings.get('default');
+  if (s?.syncConfig) {
+    await db.settings.update('default', {
+      syncConfig: { ...s.syncConfig, lastSyncedAt: syncedAt },
+    });
+  }
+
+  return { newNotifications, syncedAt };
+}
+
+/**
+ * Teacher Sync: Updates ONLY `teacher_pack.json` in the shared Gist so student data is never overwritten.
+ */
+export async function pushTeacherPackToGist(
+  config: SyncConfig,
+  pack: TeacherPackPayload
+): Promise<string> {
+  const updatedAt = new Date().toISOString();
+  const nextPack: TeacherPackPayload = { ...pack, updatedAt };
+
+  const res = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    method: 'PATCH',
+    headers: authHeaders(config.token),
+    body: JSON.stringify({
+      files: {
+        'teacher_pack.json': { content: JSON.stringify(nextPack) },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`선생님 데이터 전송 실패 (${res.status})`);
+  }
+
+  const s = await db.settings.get('default');
+  if (s?.syncConfig) {
+    await db.settings.update('default', {
+      syncConfig: { ...s.syncConfig, lastSyncedAt: updatedAt },
+    });
+  }
+  return updatedAt;
+}
+
+/**
+ * Encodes Gist ID + Token into a single URL-safe invite code for the Russian friend.
+ */
+export function encodeTeacherInvite(gistId: string, token: string): string {
+  const json = JSON.stringify({ g: gistId.trim(), t: token.trim() });
+  return btoa(unescape(encodeURIComponent(json)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+export function decodeTeacherInvite(code: string): { gistId: string; token: string } | null {
+  try {
+    const cleaned = code.trim().replace(/-/g, '+').replace(/_/g, '/');
+    const padded = cleaned + '='.repeat((4 - (cleaned.length % 4)) % 4);
+    const json = decodeURIComponent(escape(atob(padded)));
+    const parsed = JSON.parse(json) as { g?: string; t?: string };
+    if (parsed.g && parsed.t) {
+      return { gistId: parsed.g, token: parsed.t };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildTeacherInviteUrl(gistId: string, token: string): string {
+  const code = encodeTeacherInvite(gistId, token);
+  return `${window.location.origin}${window.location.pathname}?invite=${code}`;
+}

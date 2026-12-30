@@ -2,12 +2,29 @@ import Dexie, { type EntityTable } from 'dexie';
 import type { Card } from 'ts-fsrs';
 import { INITIAL_VOCAB, type VocabItem } from '../data/vocabulary';
 import { createNewFsrsCard } from '../lib/fsrs';
+import type { AppLanguage } from '../i18n/translations';
 
 export type ThemeMode = 'dark' | 'sepia' | 'light';
+export type UserRole = 'unset' | 'student' | 'teacher';
+export type MasteryStep = 1 | 2 | 3 | 4; // 1=memorize, 2=pronunciation, 3=spelling, 4=mastered
+
+export interface SyncConfig {
+  gistId: string;
+  token: string;
+  autoSync: boolean;
+  lastSyncedAt?: string;
+}
 
 export interface VocabRecord extends VocabItem {
   card: Card;
-  sketchDataUrl?: string; // Optional S Pen handwritten memo on card
+  sketchDataUrl?: string;
+  addedBy?: 'builtin' | 'student' | 'teacher';
+  masteryStep?: MasteryStep;
+  teacherAudio?: string;
+  studentAudio?: string;
+  pronunciationScore?: number;
+  teacherNote?: string;
+  updatedAt?: string;
 }
 
 export interface LetterProgress {
@@ -24,18 +41,63 @@ export interface DailyActivity {
   grammarSolved: number;
 }
 
+export interface HandwritingSubmission {
+  id: string;
+  letterId: string;
+  imageDataUrl: string;
+  createdAt: string;
+  teacherComment?: string;
+  teacherRating?: 'great' | 'good' | 'practice';
+  reviewedAt?: string;
+}
+
+export interface TeacherLetterAudio {
+  letterId: string;
+  audioDataUrl: string;
+  updatedAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  type: 'word' | 'audio' | 'feedback';
+  titleKo: string;
+  titleRu: string;
+  body: string;
+  targetTab: 'alphabet' | 'vocab' | 'dashboard';
+  targetId?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface GrammarSummary {
+  id: 'summary';
+  genderCorrect: number;
+  genderTotal: number;
+  casesCorrect: number;
+  casesTotal: number;
+  verbsCorrect: number;
+  verbsTotal: number;
+}
+
 export interface AppSettings {
   id: 'default';
+  role: UserRole;
+  language: AppLanguage;
   theme: ThemeMode;
   showStress: boolean;
-  spenOnlyMode: boolean; // Palm rejection: ignore finger touches on canvas
+  spenOnlyMode: boolean;
   ttsRate: number;
   showPropisiGuides: boolean;
   ghostOpacity: number;
+  syncConfig?: SyncConfig;
+  teacherGeneralNote?: string;
+  teacherGeneralNoteAt?: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
+  role: 'unset',
+  language: 'ko',
   theme: 'dark',
   showStress: true,
   spenOnlyMode: true,
@@ -44,11 +106,25 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ghostOpacity: 0.22,
 };
 
+export const DEFAULT_GRAMMAR_SUMMARY: GrammarSummary = {
+  id: 'summary',
+  genderCorrect: 0,
+  genderTotal: 0,
+  casesCorrect: 0,
+  casesTotal: 0,
+  verbsCorrect: 0,
+  verbsTotal: 0,
+};
+
 class RussianStudyDB extends Dexie {
   vocab!: EntityTable<VocabRecord, 'id'>;
   letterProgress!: EntityTable<LetterProgress, 'letterId'>;
   dailyActivity!: EntityTable<DailyActivity, 'date'>;
   settings!: EntityTable<AppSettings, 'id'>;
+  handwritingSubmissions!: EntityTable<HandwritingSubmission, 'id'>;
+  teacherLetterAudio!: EntityTable<TeacherLetterAudio, 'letterId'>;
+  notifications!: EntityTable<AppNotification, 'id'>;
+  grammarSummary!: EntityTable<GrammarSummary, 'id'>;
 
   constructor() {
     super('KirillitsaStudioDB');
@@ -57,6 +133,17 @@ class RussianStudyDB extends Dexie {
       letterProgress: 'letterId, mastered',
       dailyActivity: 'date',
       settings: 'id',
+    });
+
+    this.version(2).stores({
+      vocab: 'id, deckId, isCustom, addedBy, masteryStep',
+      letterProgress: 'letterId, mastered',
+      dailyActivity: 'date',
+      settings: 'id',
+      handwritingSubmissions: 'id, letterId, createdAt',
+      teacherLetterAudio: 'letterId',
+      notifications: 'id, createdAt, read',
+      grammarSummary: 'id',
     });
   }
 }
@@ -72,7 +159,6 @@ export function getTodayKey(): string {
 }
 
 export async function initializeDatabase(): Promise<void> {
-  // Ask browser for persistent storage so Android Chrome doesn't evict IndexedDB
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     try {
       await navigator.storage.persist();
@@ -84,9 +170,21 @@ export async function initializeDatabase(): Promise<void> {
   const existingSettings = await db.settings.get('default');
   if (!existingSettings) {
     await db.settings.put(DEFAULT_SETTINGS);
+  } else {
+    // Migrate v1 settings safely without overwriting existing preferences
+    const patch: Partial<AppSettings> = {};
+    if (!existingSettings.role) patch.role = 'unset';
+    if (!existingSettings.language) patch.language = 'ko';
+    if (Object.keys(patch).length > 0) {
+      await db.settings.put({ ...DEFAULT_SETTINGS, ...existingSettings, ...patch, id: 'default' });
+    }
   }
 
-  // Seed any missing initial vocabulary items (safe for future app updates adding new words!)
+  const existingGrammar = await db.grammarSummary.get('summary');
+  if (!existingGrammar) {
+    await db.grammarSummary.put(DEFAULT_GRAMMAR_SUMMARY);
+  }
+
   const existingIds = new Set((await db.vocab.toCollection().primaryKeys()) as string[]);
   const toInsert: VocabRecord[] = [];
   const now = new Date();
@@ -95,6 +193,8 @@ export async function initializeDatabase(): Promise<void> {
     if (!existingIds.has(item.id)) {
       toInsert.push({
         ...item,
+        addedBy: 'builtin',
+        masteryStep: 1,
         card: createNewFsrsCard(now),
       });
     }
@@ -126,23 +226,59 @@ export async function recordActivity(delta: {
   });
 }
 
+export async function recordGrammarAttempt(
+  category: 'gender' | 'cases' | 'verbs',
+  correct: boolean
+): Promise<void> {
+  const current = (await db.grammarSummary.get('summary')) ?? DEFAULT_GRAMMAR_SUMMARY;
+  const next = { ...current };
+  if (category === 'gender') {
+    next.genderTotal += 1;
+    if (correct) next.genderCorrect += 1;
+  } else if (category === 'cases') {
+    next.casesTotal += 1;
+    if (correct) next.casesCorrect += 1;
+  } else {
+    next.verbsTotal += 1;
+    if (correct) next.verbsCorrect += 1;
+  }
+  await db.grammarSummary.put(next);
+}
+
 export async function exportBackupJson(): Promise<string> {
-  const [vocab, letterProgress, dailyActivity, settings] = await Promise.all([
+  const [
+    vocab,
+    letterProgress,
+    dailyActivity,
+    settings,
+    handwritingSubmissions,
+    teacherLetterAudio,
+    notifications,
+    grammarSummary,
+  ] = await Promise.all([
     db.vocab.toArray(),
     db.letterProgress.toArray(),
     db.dailyActivity.toArray(),
     db.settings.toArray(),
+    db.handwritingSubmissions.toArray(),
+    db.teacherLetterAudio.toArray(),
+    db.notifications.toArray(),
+    db.grammarSummary.toArray(),
   ]);
 
   return JSON.stringify(
     {
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAt: new Date().toISOString(),
       appVersion: __APP_VERSION__,
       vocab,
       letterProgress,
       dailyActivity,
       settings,
+      handwritingSubmissions,
+      teacherLetterAudio,
+      notifications,
+      grammarSummary,
     },
     null,
     2
@@ -155,13 +291,16 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
     letterProgress?: LetterProgress[];
     dailyActivity?: DailyActivity[];
     settings?: AppSettings[];
+    handwritingSubmissions?: HandwritingSubmission[];
+    teacherLetterAudio?: TeacherLetterAudio[];
+    notifications?: AppNotification[];
+    grammarSummary?: GrammarSummary[];
   };
 
   if (!Array.isArray(parsed.vocab)) {
     throw new Error('올바른 백업 파일 형식이 아닙니다.');
   }
 
-  // Restore Date objects inside FSRS Card fields
   const restoredVocab: VocabRecord[] = parsed.vocab.map((item) => ({
     ...item,
     card: {
@@ -171,22 +310,50 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
     },
   }));
 
-  await db.transaction('rw', [db.vocab, db.letterProgress, db.dailyActivity, db.settings], async () => {
-    await db.vocab.clear();
-    await db.vocab.bulkPut(restoredVocab);
+  await db.transaction(
+    'rw',
+    [
+      db.vocab,
+      db.letterProgress,
+      db.dailyActivity,
+      db.settings,
+      db.handwritingSubmissions,
+      db.teacherLetterAudio,
+      db.notifications,
+      db.grammarSummary,
+    ],
+    async () => {
+      await db.vocab.clear();
+      await db.vocab.bulkPut(restoredVocab);
 
-    if (Array.isArray(parsed.letterProgress)) {
-      await db.letterProgress.clear();
-      await db.letterProgress.bulkPut(parsed.letterProgress);
+      if (Array.isArray(parsed.letterProgress)) {
+        await db.letterProgress.clear();
+        await db.letterProgress.bulkPut(parsed.letterProgress);
+      }
+      if (Array.isArray(parsed.dailyActivity)) {
+        await db.dailyActivity.clear();
+        await db.dailyActivity.bulkPut(parsed.dailyActivity);
+      }
+      if (Array.isArray(parsed.handwritingSubmissions)) {
+        await db.handwritingSubmissions.clear();
+        await db.handwritingSubmissions.bulkPut(parsed.handwritingSubmissions);
+      }
+      if (Array.isArray(parsed.teacherLetterAudio)) {
+        await db.teacherLetterAudio.clear();
+        await db.teacherLetterAudio.bulkPut(parsed.teacherLetterAudio);
+      }
+      if (Array.isArray(parsed.notifications)) {
+        await db.notifications.clear();
+        await db.notifications.bulkPut(parsed.notifications);
+      }
+      if (Array.isArray(parsed.grammarSummary) && parsed.grammarSummary.length > 0) {
+        await db.grammarSummary.put(parsed.grammarSummary[0]);
+      }
+      if (Array.isArray(parsed.settings) && parsed.settings.length > 0) {
+        await db.settings.put({ ...DEFAULT_SETTINGS, ...parsed.settings[0], id: 'default' });
+      }
     }
-    if (Array.isArray(parsed.dailyActivity)) {
-      await db.dailyActivity.clear();
-      await db.dailyActivity.bulkPut(parsed.dailyActivity);
-    }
-    if (Array.isArray(parsed.settings) && parsed.settings.length > 0) {
-      await db.settings.put({ ...DEFAULT_SETTINGS, ...parsed.settings[0], id: 'default' });
-    }
-  });
+  );
 
   return {
     vocabCount: restoredVocab.length,
