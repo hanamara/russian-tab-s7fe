@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #0f1219;
+  --bg-surface: #171c26;
+  --bg-surface-2: #1f2634;
+  --bg-canvas: #121620;
+  --border-subtle: #2a3345;
+  --text-primary: #eef2f8;
+  --text-secondary: #9aa7bd;
+  --text-muted: #6e7b91;
+  --accent: #5b8cff;
+  --accent-soft: rgba(91, 140, 255, 0.16);
+  --guide-line: rgba(148, 179, 240, 0.22);
+  --guide-slant: rgba(148, 179, 240, 0.12);
+  --guide-base: rgba(91, 140, 255, 0.45);
+}
+
+[data-theme="sepia"] {
+  --bg-app: #f3ede0;
+  --bg-surface: #faf6ec;
+  --bg-surface-2: #efe7d6;
+  --bg-canvas: #fdfbf5;
+  --border-subtle: #dfd4be;
+  --text-primary: #2d261e;
+  --text-secondary: #685b4b;
+  --text-muted: #8f806c;
+  --accent: #2c5aa0;
+  --accent-soft: rgba(44, 90, 160, 0.12);
+  --guide-line: rgba(82, 122, 178, 0.28);
+  --guide-slant: rgba(82, 122, 178, 0.16);
+  --guide-base: rgba(44, 90, 160, 0.5);
+}
+
+[data-theme="light"] {
+  --bg-app: #f4f6fa;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #edf1f7;
+  --bg-canvas: #ffffff;
+  --border-subtle: #dce3ee;
+  --text-primary: #141b29;
+  --text-secondary: #4e5d75;
+  --text-muted: #7c8aa1;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --guide-line: rgba(59, 130, 246, 0.26);
+  --guide-slant: rgba(59, 130, 246, 0.14);
+  --guide-base: rgba(37, 99, 235, 0.5);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: "Noto Sans", "Noto Sans KR", system-ui, -apple-system, sans-serif;
+  overscroll-behavior: none;
+}
+
+.font-cyrillic {
+  font-family: "Noto Sans", system-ui, sans-serif;
+}
+
+.font-cursive-ru {
+  font-family: "Playwrite RU", "Marck Script", cursive;
+  font-weight: 300;
+}
+
+.font-cursive-alt {
+  font-family: "Marck Script", "Playwrite RU", cursive;
+}
+
+.surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.surface-2 {
+  background-color: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Custom thin scrollbars for Tab S7 FE */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}

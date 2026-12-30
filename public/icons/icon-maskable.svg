@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#171c26" />
+  <line x1="96" y1="340" x2="416" y2="340" stroke="#60a5fa" stroke-width="4" opacity="0.35" />
+  <text x="256" y="318" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-size="210" font-weight="600" fill="#f8fafc">Я</text>
+  <circle cx="354" cy="162" r="18" fill="#f43f5e" />
+</svg>
