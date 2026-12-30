@@ -43,7 +43,7 @@ interface LetterThreadPanelProps {
   inline?: boolean;
   /** Optional rich context card (alphabet handwriting / word example & audio) rendered above messages */
   contextSlot?: React.ReactNode;
-  targetType: 'letter' | 'word';
+  targetType: 'letter' | 'word' | 'daily';
   targetId: string;
   targetLabel: string;
   authorRole: 'student' | 'teacher';
@@ -809,9 +809,13 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="font-bold text-sm lg:text-base truncate">
-              {uiLang === 'ru'
-                ? `Письма и вопросы: ${targetLabel}`
-                : `편지 · 질문 대화: ${targetLabel}`}
+              {targetType === 'daily'
+                ? uiLang === 'ru'
+                  ? '☕ Наш свободный чат (повседневное общение)'
+                  : '☕ 우리 둘의 일상 대화방'
+                : uiLang === 'ru'
+                  ? `Письма и вопросы: ${targetLabel}`
+                  : `편지 · 질문 대화: ${targetLabel}`}
             </h2>
             <p className="text-[11px] text-[var(--text-secondary)]">
               {uiLang === 'ru'
@@ -842,16 +846,24 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
       <div className={`flex-1 overflow-y-auto p-4 space-y-3 ${inline ? 'max-h-[480px]' : ''}`}>
         {rootMessages.length === 0 ? (
           <div className="text-center py-8 space-y-2">
-            <div className="text-3xl">✉️</div>
+            <div className="text-3xl">{targetType === 'daily' ? '☕' : '✉️'}</div>
             <div className="text-sm font-semibold text-[var(--text-secondary)]">
-              {uiLang === 'ru'
-                ? 'Пока нет писем к этой карточке'
-                : '아직 이 항목에 주고받은 편지가 없어요'}
+              {targetType === 'daily'
+                ? uiLang === 'ru'
+                  ? 'Начните свободный разговор!'
+                  : '오늘 있었던 일이나 아무 이야기를 편하게 올려보세요!'
+                : uiLang === 'ru'
+                  ? 'Пока нет писем к этой карточке'
+                  : '아직 이 항목에 주고받은 편지가 없어요'}
             </div>
             <p className="text-xs text-[var(--text-muted)]">
-              {uiLang === 'ru'
-                ? 'Напишите вопрос, совет или запишите голосовое сообщение ниже!'
-                : '궁금한 점이나 코멘트를 글이나 목소리로 남겨 서로 편지처럼 대화를 이어가 보세요.'}
+              {targetType === 'daily'
+                ? uiLang === 'ru'
+                  ? 'Пишите или записывайте голос на любом языке — всё переведётся на 🇷🇺 / 🇬🇧 / 🇰🇷.'
+                  : '한국어·러시아어·영어 어떤 언어로 말하거나 적어도 3개국어로 자동 번역돼요.'
+                : uiLang === 'ru'
+                  ? 'Напишите вопрос, совет или запишите голосовое сообщение ниже!'
+                  : '궁금한 점이나 코멘트를 글이나 목소리로 남겨 서로 편지처럼 대화를 이어가 보세요.'}
             </p>
           </div>
         ) : (

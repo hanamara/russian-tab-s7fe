@@ -122,6 +122,7 @@ export function App() {
   const teacherLetterAudios = useLiveQuery(() => db.teacherLetterAudio.toArray(), []) ?? [];
   const teacherLetterSpecimens = useLiveQuery(() => db.teacherLetterSpecimens.toArray(), []) ?? [];
   const threadMessages = useLiveQuery(() => db.threadMessages.toArray(), []) ?? [];
+  const catchmindRounds = useLiveQuery(() => db.catchmindRounds.toArray(), []) ?? [];
   const notifications = useLiveQuery(() => db.notifications.toArray(), []) ?? [];
 
   useEffect(() => {
@@ -265,10 +266,14 @@ export function App() {
             vocab={vocab}
             letterProgress={letterProgress}
             dailyActivities={dailyActivities}
+            threadMessages={threadMessages}
+            catchmindRounds={catchmindRounds}
             settings={settings}
             unreadNotifications={unreadNotifications}
             onOpenNotifications={() => setNotificationsOpen(true)}
+            onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
             onNavigate={setActiveTab}
+            onTriggerSync={scheduleStudentSync}
           />
         )}
         {activeTab === 'alphabet' && (

@@ -10,6 +10,7 @@ import {
   Mail,
   MessageSquare,
   Mic,
+  Palette,
   PenTool,
   Plus,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   db,
   DEFAULT_GRAMMAR_SUMMARY,
   type AppSettings,
+  type CatchmindRound,
   type DailyActivity,
   type GrammarSummary,
   type HandwritingSubmission,
@@ -37,7 +39,9 @@ import { createNewFsrsCard } from '../lib/fsrs';
 import {
   decodeTeacherInvite,
   fetchFullGistState,
+  mergeCatchmindRounds,
   pushTeacherPackToGist,
+  syncCatchmindToGist,
   syncConversationsToGist,
   type FullGistState,
   type SyncedVocabSummary,
@@ -52,6 +56,7 @@ import {
 import { speakRussian } from '../lib/tts';
 import { sortVocabShortestFirst } from '../lib/wordOrder';
 import { AnkiMasteryBar } from '../components/AnkiMasteryBar';
+import { CatchmindGame } from '../components/CatchmindGame';
 import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
 import { ThreadContextCard } from '../components/ThreadContextCard';
@@ -61,7 +66,7 @@ interface TeacherDashboardProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
 }
 
-type TeacherTab = 'overview' | 'pronunciation' | 'handwriting' | 'letters' | 'sync';
+type TeacherTab = 'overview' | 'lounge' | 'pronunciation' | 'handwriting' | 'letters' | 'sync';
 
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   settings,
@@ -122,6 +127,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       letterAudios,
       letterSpecimens,
       threadMsgs,
+      catchmindRounds,
     ] = await Promise.all([
       db.vocab.toArray(),
       db.letterProgress.toArray(),
@@ -131,6 +137,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       db.teacherLetterAudio.toArray(),
       db.teacherLetterSpecimens.toArray(),
       db.threadMessages.toArray(),
+      db.catchmindRounds.toArray(),
     ]);
 
     const letterAudioMap: Record<string, { audioDataUrl: string; updatedAt: string }> = {};
@@ -239,6 +246,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       conversations: {
         updatedAt: new Date().toISOString(),
         messages: threadMsgs,
+      },
+      catchmind: {
+        updatedAt: new Date().toISOString(),
+        rounds: catchmindRounds,
       },
     };
   };
@@ -611,6 +622,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   }, [vocabProgress, gistState?.teacherPack.customWords]);
 
   const allConversations: ThreadMessage[] = gistState?.conversations.messages ?? [];
+  const allCatchmindRounds: CatchmindRound[] = gistState?.catchmind?.rounds ?? [];
+  const studyConversations = useMemo(
+    () => allConversations.filter((m) => m.targetType !== 'daily'),
+    [allConversations]
+  );
+  const dailyConversationsCount = useMemo(
+    () => allConversations.filter((m) => m.targetType === 'daily').length,
+    [allConversations]
+  );
+  const teacherTurnCatchmind = useMemo(
+    () =>
+      allCatchmindRounds.find((r) => r.status === 'guessing' && r.drawer === 'student') ?? null,
+    [allCatchmindRounds]
+  );
 
   const inboxThreads = useMemo(() => {
     const map = new Map<
@@ -626,7 +651,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         lastPreview: string;
       }
     >();
-    for (const m of allConversations) {
+    for (const m of studyConversations) {
+      if (m.targetType === 'daily') continue;
       const key = `${m.targetType}:${m.targetId}`;
       const existing = map.get(key);
       const preview =
@@ -654,7 +680,37 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       }
     }
     return Array.from(map.values()).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-  }, [allConversations, lang]);
+  }, [studyConversations, lang]);
+
+  const handleTeacherCatchmindSaved = async (saved: CatchmindRound) => {
+    setGistState((prev) => {
+      if (!prev) return prev;
+      const merged = mergeCatchmindRounds(prev.catchmind?.rounds ?? [], [saved]);
+      return {
+        ...prev,
+        catchmind: {
+          updatedAt: new Date().toISOString(),
+          rounds: merged,
+        },
+      };
+    });
+
+    if (settings.syncConfig?.gistId && settings.syncConfig?.token) {
+      try {
+        const merged = await syncCatchmindToGist(settings.syncConfig, [saved]);
+        setGistState((prev) =>
+          prev
+            ? {
+                ...prev,
+                catchmind: { updatedAt: new Date().toISOString(), rounds: merged },
+              }
+            : prev
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '캐치마인드 동기화 오류');
+      }
+    }
+  };
 
   const handleTeacherMessageSaved = async (saved: ThreadMessage) => {
     setGistState((prev) => {
@@ -813,6 +869,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           [
             { id: 'overview', label: t(lang, 'tNavOverview'), icon: BarChart3 },
             {
+              id: 'lounge',
+              label: `${lang === 'ru' ? 'Чат · Крокодил' : '일상대화 · 게임'}${
+                teacherTurnCatchmind
+                  ? ' 🔥'
+                  : dailyConversationsCount > 0
+                    ? ` (${dailyConversationsCount})`
+                    : ''
+              }`,
+              icon: Palette,
+            },
+            {
               id: 'pronunciation',
               label: lang === 'ru' ? 'Озвучка слов (RU)' : '단어 발음 녹음',
               icon: Mic,
@@ -824,7 +891,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             },
             {
               id: 'letters',
-              label: `${lang === 'ru' ? 'Письма' : '편지함'} (${allConversations.length})`,
+              label: `${lang === 'ru' ? 'Письма' : '편지함'} (${studyConversations.length})`,
               icon: Mail,
             },
             { id: 'sync', label: t(lang, 'tNavSettings'), icon: Link2 },
@@ -870,6 +937,32 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
+            {teacherTurnCatchmind && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('lounge')}
+                className="w-full rounded-2xl p-4 bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-3 text-left hover:bg-amber-500/20 transition"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                    <Palette className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-sm text-amber-300">
+                      {lang === 'ru'
+                        ? '🎨 Ученик нарисовал новое слово в игре Крокодил!'
+                        : '🎨 학생이 캐치마인드 새 그림을 그렸어요!'}
+                    </div>
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      {lang === 'ru'
+                        ? 'Нажмите, чтобы угадать рисунок и нарисовать в ответ!'
+                        : '탭해서 그림을 맞추고 다음 문제를 그려서 보내보세요!'}
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-amber-400 shrink-0" />
+              </button>
+            )}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="surface rounded-2xl p-4">
                 <div className="text-xs text-[var(--text-secondary)]">{t(lang, 'alphabetProgress')}</div>
@@ -1028,7 +1121,36 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         )}
 
-        {/* TAB 2: RUSSIAN-FIRST PRONUNCIATION RECORDER (1 clean card at a time!) */}
+        {/* TAB 2: 2-PERSON DAILY CHAT + RUSSIAN CATCHMIND MINI-GAME */}
+        {activeTab === 'lounge' && (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            <div className="xl:col-span-6">
+              <LetterThreadPanel
+                open
+                inline
+                targetType="daily"
+                targetId="lounge"
+                targetLabel={lang === 'ru' ? 'Свободный чат' : '일상 대화방'}
+                authorRole="teacher"
+                uiLang={lang}
+                messages={allConversations}
+                onMessageSaved={(m) => void handleTeacherMessageSaved(m)}
+              />
+            </div>
+
+            <div className="xl:col-span-6">
+              <CatchmindGame
+                role="teacher"
+                uiLang={lang}
+                rounds={allCatchmindRounds}
+                spenOnlyMode={false}
+                onRoundSaved={(r) => void handleTeacherCatchmindSaved(r)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: RUSSIAN-FIRST PRONUNCIATION RECORDER (1 clean card at a time!) */}
         {activeTab === 'pronunciation' && (
           <div className="max-w-2xl mx-auto space-y-4">
             <div className="flex items-center justify-between gap-2">

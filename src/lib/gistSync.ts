@@ -2,6 +2,7 @@ import {
   db,
   DEFAULT_GRAMMAR_SUMMARY,
   type AppNotification,
+  type CatchmindRound,
   type DailyActivity,
   type GrammarSummary,
   type HandwritingSubmission,
@@ -99,11 +100,17 @@ export interface ConversationsPayload {
   messages: ThreadMessage[];
 }
 
+export interface CatchmindPayload {
+  updatedAt: string;
+  rounds: CatchmindRound[];
+}
+
 export interface FullGistState {
   studentProgress: StudentProgressPayload;
   handwriting: HandwritingPayload;
   teacherPack: TeacherPackPayload;
   conversations: ConversationsPayload;
+  catchmind: CatchmindPayload;
 }
 
 const EMPTY_STUDENT_PROGRESS: StudentProgressPayload = {
@@ -131,6 +138,11 @@ const EMPTY_TEACHER_PACK: TeacherPackPayload = {
 const EMPTY_CONVERSATIONS: ConversationsPayload = {
   updatedAt: '',
   messages: [],
+};
+
+const EMPTY_CATCHMIND: CatchmindPayload = {
+  updatedAt: '',
+  rounds: [],
 };
 
 function authHeaders(token: string): HeadersInit {
@@ -185,6 +197,9 @@ export async function createNewSyncGist(token: string): Promise<string> {
         'conversations.json': {
           content: JSON.stringify({ ...EMPTY_CONVERSATIONS, updatedAt: now }, null, 2),
         },
+        'catchmind.json': {
+          content: JSON.stringify({ ...EMPTY_CATCHMIND, updatedAt: now }, null, 2),
+        },
       },
     }),
   });
@@ -215,14 +230,15 @@ export async function fetchFullGistState(config: SyncConfig): Promise<FullGistSt
     files: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
   };
 
-  const [studentProgress, handwriting, teacherPack, conversations] = await Promise.all([
+  const [studentProgress, handwriting, teacherPack, conversations, catchmind] = await Promise.all([
     parseGistFile(gist.files, 'student_progress.json', EMPTY_STUDENT_PROGRESS),
     parseGistFile(gist.files, 'handwriting_submissions.json', EMPTY_HANDWRITING),
     parseGistFile(gist.files, 'teacher_pack.json', EMPTY_TEACHER_PACK),
     parseGistFile(gist.files, 'conversations.json', EMPTY_CONVERSATIONS),
+    parseGistFile(gist.files, 'catchmind.json', EMPTY_CATCHMIND),
   ]);
 
-  return { studentProgress, handwriting, teacherPack, conversations };
+  return { studentProgress, handwriting, teacherPack, conversations, catchmind };
 }
 
 /**
@@ -429,13 +445,18 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
       await db.threadMessages.put(rm);
       if (rm.author === 'teacher') {
         const previewText = rm.translations?.ko || rm.text || '🎙 음성 편지';
+        const isDaily = rm.targetType === 'daily';
         await addNotifIfNew({
           id: `msg-${rm.id}`,
           type: 'feedback',
-          titleKo: `선생님 편지 도착 (${rm.targetLabel || rm.targetId})`,
-          titleRu: `Письмо от учителя (${rm.targetLabel || rm.targetId})`,
+          titleKo: isDaily
+            ? '선생님이 일상 대화방에 새 메시지를 보냈어요'
+            : `선생님 편지 도착 (${rm.targetLabel || rm.targetId})`,
+          titleRu: isDaily
+            ? 'Новое сообщение учителя в общем чате'
+            : `Письмо от учителя (${rm.targetLabel || rm.targetId})`,
           body: previewText,
-          targetTab: rm.targetType === 'letter' ? 'alphabet' : 'vocab',
+          targetTab: isDaily ? 'dashboard' : rm.targetType === 'letter' ? 'alphabet' : 'vocab',
           targetId: rm.targetId,
           createdAt: rm.createdAt,
           read: false,
@@ -454,6 +475,27 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
   const mergedMessages = Array.from(mergedMap.values()).sort((a, b) =>
     a.createdAt.localeCompare(b.createdAt)
   );
+
+  // 1g. Union-merge Catchmind Mini-Game Rounds
+  const localRounds = await db.catchmindRounds.toArray();
+  const mergedRounds = mergeCatchmindRounds(localRounds, remote.catchmind.rounds ?? []);
+  const localRoundIds = new Set(localRounds.map((r) => r.id));
+  for (const r of mergedRounds) {
+    await db.catchmindRounds.put(r);
+    if (!localRoundIds.has(r.id) && r.drawer === 'teacher' && r.status === 'guessing') {
+      await addNotifIfNew({
+        id: `cm-new-${r.id}`,
+        type: 'feedback',
+        titleKo: '🎨 선생님이 캐치마인드 새 그림을 그렸어요!',
+        titleRu: '🎨 Учитель нарисовал новое слово в Крокодиле!',
+        body: '홈 화면에서 그림을 보고 러시아어/한국어로 맞춰보세요!',
+        targetTab: 'dashboard',
+        targetId: r.id,
+        createdAt: r.createdAt,
+        read: false,
+      });
+    }
+  }
 
   // 2. Push Student Progress + Handwriting Submissions + Merged Conversations
   const [vocab, letterProgress, dailyActivity, grammarSummary, submissions] = await Promise.all([
@@ -510,6 +552,9 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
         'handwriting_submissions.json': { content: JSON.stringify(handwritingPayload) },
         'conversations.json': {
           content: JSON.stringify({ updatedAt: syncedAt, messages: mergedMessages }),
+        },
+        'catchmind.json': {
+          content: JSON.stringify({ updatedAt: syncedAt, rounds: mergedRounds.slice(0, 40) }),
         },
       },
     }),
@@ -591,6 +636,64 @@ export async function syncConversationsToGist(
 
   if (!res.ok) {
     throw new Error(`편지 동기화 실패 (${res.status})`);
+  }
+
+  return merged;
+}
+
+export function mergeCatchmindRounds(
+  a: CatchmindRound[],
+  b: CatchmindRound[]
+): CatchmindRound[] {
+  const map = new Map<string, CatchmindRound>();
+  const rank = (s: CatchmindRound['status']) => (s === 'guessing' ? 0 : 1);
+
+  for (const r of [...a, ...b]) {
+    const existing = map.get(r.id);
+    if (!existing) {
+      map.set(r.id, r);
+    } else {
+      const rScore = rank(r.status);
+      const eScore = rank(existing.status);
+      if (
+        rScore > eScore ||
+        (rScore === eScore &&
+          ((r.updatedAt || r.createdAt) > (existing.updatedAt || existing.createdAt) ||
+            r.guesses.length > existing.guesses.length))
+      ) {
+        map.set(r.id, r);
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+}
+
+/**
+ * Union-merges and pushes Catchmind rounds to `catchmind.json` without overwriting other files.
+ */
+export async function syncCatchmindToGist(
+  config: SyncConfig,
+  changedRounds: CatchmindRound[]
+): Promise<CatchmindRound[]> {
+  const remote = await fetchFullGistState(config);
+  const merged = mergeCatchmindRounds(remote.catchmind.rounds ?? [], changedRounds).slice(0, 40);
+  const updatedAt = new Date().toISOString();
+
+  const res = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    method: 'PATCH',
+    headers: authHeaders(config.token),
+    body: JSON.stringify({
+      files: {
+        'catchmind.json': {
+          content: JSON.stringify({ updatedAt, rounds: merged }),
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`캐치마인드 동기화 실패 (${res.status})`);
   }
 
   return merged;

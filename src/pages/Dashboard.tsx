@@ -3,7 +3,6 @@ import {
   ArrowRight,
   Bell,
   BookMarked,
-  CheckCircle2,
   Flame,
   GraduationCap,
   MessageSquare,
@@ -12,12 +11,21 @@ import {
   Volume2,
 } from 'lucide-react';
 import { CYRILLIC_ALPHABET } from '../data/alphabet';
-import type { AppSettings, DailyActivity, LetterProgress, VocabRecord } from '../db/database';
+import type {
+  AppSettings,
+  CatchmindRound,
+  DailyActivity,
+  LetterProgress,
+  ThreadMessage,
+  VocabRecord,
+} from '../db/database';
 import { t } from '../i18n/translations';
 import { playRussianWordOrTeacherAudio } from '../lib/audio';
 import { isCardDue, State } from '../lib/fsrs';
 import { getCardIntervalMs } from '../lib/mastery';
 import { AnkiMasteryBar } from '../components/AnkiMasteryBar';
+import { CatchmindGame } from '../components/CatchmindGame';
+import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { RussianText } from '../components/RussianText';
 import type { NavTab } from '../components/Layout';
 
@@ -25,10 +33,14 @@ interface DashboardProps {
   vocab: VocabRecord[];
   letterProgress: LetterProgress[];
   dailyActivities: DailyActivity[];
+  threadMessages: ThreadMessage[];
+  catchmindRounds: CatchmindRound[];
   settings: AppSettings;
   unreadNotifications: number;
   onOpenNotifications: () => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onNavigate: (tab: NavTab) => void;
+  onTriggerSync?: () => void;
 }
 
 function calculateStreak(activities: DailyActivity[]): number {
@@ -71,10 +83,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
   vocab,
   letterProgress,
   dailyActivities,
+  threadMessages,
+  catchmindRounds,
   settings,
   unreadNotifications,
   onOpenNotifications,
+  onUpdateSettings,
   onNavigate,
+  onTriggerSync,
 }) => {
   const lang = settings.language;
   const now = new Date();
@@ -145,7 +161,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <h1 className="text-2xl lg:text-3xl font-bold tracking-tight">
             {t(lang, 'dashGreeting')}
           </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-1">{t(lang, 'dashSub')}</p>
+          <p className="text-sm text-[var(--text-secondary)] mt-1">
+            {lang === 'ru'
+              ? 'Учите слова по Anki, тренируйте прописи и общайтесь с другом в чате и игре Крокодил!'
+              : '필기체·Anki 단어장·발음 연습은 물론, 아래에서 원어민 친구와 일상 대화와 캐치마인드 게임도 즐겨보세요.'}
+          </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -172,13 +192,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* Anki Review-Interval Mastery Progress (Student Progress View!) */}
+      {/* Anki Review-Interval Mastery Progress */}
       <AnkiMasteryBar
         intervalsMs={vocab.map((v) => getCardIntervalMs(v.card))}
         lang={lang}
       />
 
-      {/* 3 Primary Action Modules */}
+      {/* 2-Person Lounge: Daily Free Chat (Voice + 3-Lang Translation) + Russian Catchmind Mini-Game! */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="xl:col-span-6">
+          <LetterThreadPanel
+            open
+            inline
+            targetType="daily"
+            targetId="lounge"
+            targetLabel={lang === 'ru' ? 'Свободный чат' : '일상 대화방'}
+            authorRole="student"
+            uiLang={lang}
+            messages={threadMessages}
+            onMessageSaved={() => onTriggerSync?.()}
+          />
+        </div>
+
+        <div className="xl:col-span-6">
+          <CatchmindGame
+            role="student"
+            uiLang={lang}
+            rounds={catchmindRounds}
+            spenOnlyMode={settings.spenOnlyMode}
+            onToggleSpenOnly={(next) => onUpdateSettings({ spenOnlyMode: next })}
+            onRoundSaved={() => onTriggerSync?.()}
+          />
+        </div>
+      </div>
+
+      {/* 3 Primary Study Modules */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Card 1 */}
         <button
@@ -239,10 +287,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
             <h2 className="text-lg font-bold group-hover:text-rose-400 transition">
-              {t(lang, 'cardVocabTitle')}
+              {lang === 'ru' ? '2. Словарь Anki (с коротких слов)' : '2. Anki 기초 단어장'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-              {t(lang, 'cardVocabDesc')}
+              {lang === 'ru'
+                ? 'Сначала короткие слова по системе Anki (4 кнопки), затем отдельная практика озвучки!'
+                : '글자 수가 가장 적은 쉬운 단어부터 Anki 4단계 간격 반복으로 뜻을 먼저 탄탄히 외워요.'}
             </p>
           </div>
           <div>
@@ -294,90 +344,53 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </button>
       </div>
 
-      {/* Word of the Day + Routine */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {wordOfDay && (
-          <div className="surface rounded-2xl p-5 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                {t(lang, 'wordOfDay')}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  playRussianWordOrTeacherAudio(
-                    wordOfDay.stressed,
-                    wordOfDay.teacherAudio,
-                    settings.ttsRate
-                  )
-                }
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-semibold"
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                <span>{t(lang, 'listenBtn')}</span>
-              </button>
-            </div>
-            <div className="flex items-baseline gap-4 flex-wrap">
+      {/* Word of the Day (Compact Strip) */}
+      {wordOfDay && (
+        <div className="surface rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">
+              {t(lang, 'wordOfDay')}
+            </span>
+            <div className="flex items-baseline gap-3 flex-wrap">
               <RussianText
                 text={wordOfDay.stressed}
                 showStress={settings.showStress}
-                className="text-3xl font-bold"
+                className="text-2xl font-bold"
               />
-              <span className="font-cursive-ru text-3xl text-[var(--text-secondary)]">
+              <span className="font-cursive-ru text-2xl text-[var(--text-secondary)]">
                 {wordOfDay.stressed.replace(/\u0301/g, '')}
               </span>
-            </div>
-            <div>
-              <div className="text-base font-semibold">
-                {wordOfDay.meaning}{' '}
-                <span className="text-xs font-normal text-[var(--text-secondary)]">
-                  [{wordOfDay.pronunciation}]
-                </span>
-              </div>
-              <div className="mt-2 p-3 rounded-xl surface-2 text-xs space-y-0.5">
-                <RussianText
-                  text={wordOfDay.exampleRu}
-                  showStress={settings.showStress}
-                  className="text-sm block"
-                />
-                <div className="text-[var(--text-secondary)]">{wordOfDay.exampleKo}</div>
-              </div>
+              <span className="text-sm font-semibold text-emerald-400">{wordOfDay.meaning}</span>
+              <span className="text-xs text-[var(--text-muted)]">[{wordOfDay.pronunciation}]</span>
             </div>
           </div>
-        )}
 
-        <div className="surface rounded-2xl p-5 space-y-3">
-          <h3 className="text-sm font-bold">
-            {lang === 'ru' ? 'Рекомендуемый план на каждый день' : '원어민 친구와 함께하는 추천 루틴'}
-          </h3>
-          <ul className="space-y-2.5 text-xs text-[var(--text-secondary)]">
-            <li className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
-              <span>
-                {lang === 'ru'
-                  ? 'Прописи: посмотрите анимацию, напишите букву S Pen и нажмите «Отправить почерк учителю».'
-                  : '필기체 랩: 획순 애니메이션을 보고 S펜으로 쓴 뒤 「선생님께 필기 제출」로 첨삭받아 보세요.'}
-              </span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <span>
-                {lang === 'ru'
-                  ? '3 шага слов: Шаг 1 (значение) → Шаг 2 (запись голоса) → Шаг 3 (собрать слово по буквам).'
-                  : '단어 3단계 마스터: 선생님이 올려준 단어를 Step 1 암기 → Step 2 원어민 발음 따라 읽기 → Step 3 알파벳 조합으로 완전 정복!'}
-              </span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>
-                {lang === 'ru'
-                  ? 'Синхронизация: прогресс и новые озвучки автоматически обновляются между двумя устройствами.'
-                  : '2인 동기화: 설정에서 GitHub Gist를 한 번만 연결해 두면 선생님 알림과 진척도가 자동으로 오갑니다.'}
-              </span>
-            </li>
-          </ul>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="px-3.5 py-2 rounded-xl surface-2 text-xs">
+              <RussianText
+                text={wordOfDay.exampleRu}
+                showStress={settings.showStress}
+                className="font-semibold block"
+              />
+              <span className="text-[var(--text-secondary)]">{wordOfDay.exampleKo}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                playRussianWordOrTeacherAudio(
+                  wordOfDay.stressed,
+                  wordOfDay.teacherAudio,
+                  settings.ttsRate
+                )
+              }
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-bold shrink-0"
+            >
+              <Volume2 className="w-4 h-4" />
+              <span>{t(lang, 'listenBtn')}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

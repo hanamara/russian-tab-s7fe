@@ -49,6 +49,8 @@ export interface SPenCanvasProps {
   onStrokeComplete?: (strokeCount: number) => void;
   /** Compact toolbar mode for split panes */
   compact?: boolean;
+  /** Full-color freehand drawing mode (for Catchmind: richer palette, no Propisi lines on export) */
+  drawingMode?: boolean;
   placeholderHint?: string;
 }
 
@@ -57,6 +59,16 @@ const PEN_COLORS = [
   { id: 'ink-auto', label: '기본 잉크', value: 'auto' },
   { id: 'ink-red', label: '교정 레드', value: '#f43f5e' },
   { id: 'ink-emerald', label: '에메랄드', value: '#10b981' },
+];
+
+const DRAWING_COLORS = [
+  { id: 'draw-auto', label: '검정/기본', value: 'auto' },
+  { id: 'draw-red', label: '빨강', value: '#ef4444' },
+  { id: 'draw-amber', label: '주황·노랑', value: '#f59e0b' },
+  { id: 'draw-emerald', label: '초록', value: '#10b981' },
+  { id: 'draw-blue', label: '파랑', value: '#3b82f6' },
+  { id: 'draw-purple', label: '보라', value: '#a855f7' },
+  { id: 'draw-brown', label: '갈색', value: '#92400e' },
 ];
 
 const ERASER_SIZES = [
@@ -100,6 +112,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
   resetKey,
   onStrokeComplete,
   compact = false,
+  drawingMode = false,
   placeholderHint = 'S펜으로 여기에 자유롭게 써보세요 (사이드 버튼 = 지우개)',
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -444,7 +457,45 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
       exportSnapshot: () => {
         const src = canvasRef.current;
         if (!src || strokesRef.current.length === 0) return null;
-        // Composite onto a clean paper-toned snapshot with Propisi lines (~520x280) for fast Gist sync
+
+        if (drawingMode) {
+          // Full-color Catchmind drawing export on crisp warm paper (no Propisi lines!)
+          const dpr = window.devicePixelRatio || 1;
+          const srcW = Math.max(1, src.width / dpr);
+          const srcH = Math.max(1, src.height / dpr);
+          const outW = 560;
+          const outH = Math.max(260, Math.min(420, Math.round((srcH / srcW) * outW)));
+
+          const out = document.createElement('canvas');
+          out.width = outW;
+          out.height = outH;
+          const ctx = out.getContext('2d');
+          if (!ctx) return null;
+
+          ctx.fillStyle = '#faf6ec';
+          ctx.fillRect(0, 0, outW, outH);
+
+          // Re-render strokes onto an isolated layer so erasers cut cleanly and white dark-mode ink turns charcoal
+          const layer = document.createElement('canvas');
+          layer.width = outW;
+          layer.height = outH;
+          const lctx = layer.getContext('2d');
+          if (lctx) {
+            lctx.scale(outW / srcW, outH / srcH);
+            for (const s of strokesRef.current) {
+              const paperColor =
+                s.color === '#f1f5f9' || s.color.toLowerCase() === '#ffffff'
+                  ? '#1e293b'
+                  : s.color;
+              drawSingleStroke(lctx, { ...s, color: paperColor });
+            }
+            ctx.drawImage(layer, 0, 0);
+          }
+
+          return out.toDataURL('image/webp', 0.8);
+        }
+
+        // Propisi Handwriting snapshot (~520x280) with subtle guide lines for fast Gist sync
         const out = document.createElement('canvas');
         out.width = 520;
         out.height = 280;
@@ -488,7 +539,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
         return out.toDataURL('image/webp', 0.78);
       },
     }),
-    []
+    [drawingMode, drawSingleStroke]
   );
 
   const toggleGuides = () => {
@@ -559,7 +610,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
             <>
               {/* Ink color dots */}
               <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-[var(--border-subtle)]">
-                {PEN_COLORS.map((c) => {
+                {(drawingMode ? DRAWING_COLORS : PEN_COLORS).map((c) => {
                   const dotBg =
                     c.value === 'auto'
                       ? 'linear-gradient(135deg, #f8fafc 50%, #1e293b 50%)'
@@ -653,19 +704,21 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={toggleGuides}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
-              localGuides
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
-            }`}
-            title="65° 러시아어 필기체(Пропись) 가이드선"
-          >
-            <Grid className="w-3.5 h-3.5" />
-            {!compact && <span>65° 선</span>}
-          </button>
+          {!drawingMode && (
+            <button
+              type="button"
+              onClick={toggleGuides}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
+                localGuides
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
+              }`}
+              title="65° 러시아어 필기체(Пропись) 가이드선"
+            >
+              <Grid className="w-3.5 h-3.5" />
+              {!compact && <span>65° 선</span>}
+            </button>
+          )}
 
           <button
             type="button"

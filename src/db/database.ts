@@ -68,9 +68,9 @@ export interface TeacherLetterSpecimen {
 
 export interface ThreadMessage {
   id: string;
-  targetType: 'letter' | 'word';
+  targetType: 'letter' | 'word' | 'daily';
   targetId: string;
-  targetLabel?: string; // e.g. "А а" or "приве́т" for inbox readability
+  targetLabel?: string; // e.g. "А а", "приве́т", or "일상 대화"
   parentId?: string; // Reply to another message ("코멘트의 코멘트")
   author: 'student' | 'teacher';
   text: string;
@@ -79,6 +79,35 @@ export interface ThreadMessage {
   translations?: TriTranslation;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface CatchmindGuess {
+  author: 'student' | 'teacher';
+  text: string;
+  correct: boolean;
+  createdAt: string;
+}
+
+export interface CatchmindRound {
+  id: string;
+  drawer: 'student' | 'teacher';
+  promptId: string;
+  emoji?: string;
+  stressed: string;
+  pronunciation?: string;
+  korean: string;
+  english?: string;
+  koreanAliases?: string[];
+  russianAliases?: string[];
+  englishAliases?: string[];
+  exampleRu?: string;
+  exampleKo?: string;
+  drawingDataUrl: string;
+  status: 'guessing' | 'solved' | 'revealed';
+  guesses: CatchmindGuess[];
+  solvedBy?: 'student' | 'teacher';
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AppNotification {
@@ -153,6 +182,7 @@ class RussianStudyDB extends Dexie {
   teacherLetterAudio!: EntityTable<TeacherLetterAudio, 'letterId'>;
   teacherLetterSpecimens!: EntityTable<TeacherLetterSpecimen, 'letterId'>;
   threadMessages!: EntityTable<ThreadMessage, 'id'>;
+  catchmindRounds!: EntityTable<CatchmindRound, 'id'>;
   notifications!: EntityTable<AppNotification, 'id'>;
   grammarSummary!: EntityTable<GrammarSummary, 'id'>;
 
@@ -197,6 +227,20 @@ class RussianStudyDB extends Dexie {
       teacherLetterAudio: 'letterId',
       teacherLetterSpecimens: 'letterId',
       threadMessages: 'id, targetType, targetId, parentId, createdAt',
+      notifications: 'id, createdAt, read',
+      grammarSummary: 'id',
+    });
+
+    this.version(5).stores({
+      vocab: 'id, deckId, isCustom, addedBy, masteryStep',
+      letterProgress: 'letterId, mastered',
+      dailyActivity: 'date',
+      settings: 'id',
+      handwritingSubmissions: 'id, letterId, createdAt',
+      teacherLetterAudio: 'letterId',
+      teacherLetterSpecimens: 'letterId',
+      threadMessages: 'id, targetType, targetId, parentId, createdAt',
+      catchmindRounds: 'id, status, drawer, createdAt, updatedAt',
       notifications: 'id, createdAt, read',
       grammarSummary: 'id',
     });
@@ -346,6 +390,7 @@ export async function exportBackupJson(): Promise<string> {
     teacherLetterAudio,
     teacherLetterSpecimens,
     threadMessages,
+    catchmindRounds,
     notifications,
     grammarSummary,
   ] = await Promise.all([
@@ -357,13 +402,14 @@ export async function exportBackupJson(): Promise<string> {
     db.teacherLetterAudio.toArray(),
     db.teacherLetterSpecimens.toArray(),
     db.threadMessages.toArray(),
+    db.catchmindRounds.toArray(),
     db.notifications.toArray(),
     db.grammarSummary.toArray(),
   ]);
 
   return JSON.stringify(
     {
-      schemaVersion: 4,
+      schemaVersion: 5,
       exportedAt: new Date().toISOString(),
       appVersion: __APP_VERSION__,
       vocab,
@@ -374,6 +420,7 @@ export async function exportBackupJson(): Promise<string> {
       teacherLetterAudio,
       teacherLetterSpecimens,
       threadMessages,
+      catchmindRounds,
       notifications,
       grammarSummary,
     },
@@ -392,6 +439,7 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
     teacherLetterAudio?: TeacherLetterAudio[];
     teacherLetterSpecimens?: TeacherLetterSpecimen[];
     threadMessages?: ThreadMessage[];
+    catchmindRounds?: CatchmindRound[];
     notifications?: AppNotification[];
     grammarSummary?: GrammarSummary[];
   };
@@ -429,6 +477,7 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       db.teacherLetterAudio,
       db.teacherLetterSpecimens,
       db.threadMessages,
+      db.catchmindRounds,
       db.notifications,
       db.grammarSummary,
     ],
@@ -459,6 +508,10 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       if (Array.isArray(parsed.threadMessages)) {
         await db.threadMessages.clear();
         await db.threadMessages.bulkPut(parsed.threadMessages);
+      }
+      if (Array.isArray(parsed.catchmindRounds)) {
+        await db.catchmindRounds.clear();
+        await db.catchmindRounds.bulkPut(parsed.catchmindRounds);
       }
       if (Array.isArray(parsed.notifications)) {
         await db.notifications.clear();
