@@ -6,6 +6,7 @@ import {
   GraduationCap,
   Home,
   Languages,
+  Mic,
   Moon,
   PenTool,
   RefreshCw,
@@ -17,7 +18,7 @@ import type { AppSettings, ThemeMode } from '../db/database';
 import { t } from '../i18n/translations';
 import type { PwaUpdateState } from '../lib/pwa';
 
-export type NavTab = 'dashboard' | 'alphabet' | 'vocab' | 'grammar' | 'settings';
+export type NavTab = 'dashboard' | 'alphabet' | 'vocab' | 'pronunciation' | 'grammar' | 'settings';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -62,6 +63,7 @@ export const Layout: React.FC<LayoutProps> = ({
     { id: 'dashboard', label: t(lang, 'navHome'), icon: Home },
     { id: 'alphabet', label: t(lang, 'navAlphabet'), icon: PenTool },
     { id: 'vocab', label: t(lang, 'navVocab'), icon: BookMarked },
+    { id: 'pronunciation', label: t(lang, 'navPronunciation'), icon: Mic },
     { id: 'grammar', label: t(lang, 'navGrammar'), icon: GraduationCap },
     { id: 'settings', label: t(lang, 'navSettings'), icon: Settings },
   ];

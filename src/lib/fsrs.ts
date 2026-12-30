@@ -43,10 +43,10 @@ export function getSchedulingPreview(card: Card, now = new Date()) {
   const hydrated = hydrateCardDates(card);
   const outcomes = scheduler.repeat(hydrated, now);
 
-  const grades: { rating: Grade; label: string; color: string }[] = [
+    const grades: { rating: Grade; label: string; color: string }[] = [
     { rating: Rating.Again, label: '다시', color: '#ef4444' },
     { rating: Rating.Hard, label: '어려움', color: '#f59e0b' },
-    { rating: Rating.Good, label: '보통', color: '#22c55e' },
+    { rating: Rating.Good, label: '알맞음', color: '#22c55e' },
     { rating: Rating.Easy, label: '쉬움', color: '#5b8cff' },
   ];
 

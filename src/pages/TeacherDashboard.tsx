@@ -3,7 +3,8 @@ import {
   ArrowLeft,
   BarChart3,
   CheckCircle2,
-  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Languages,
   Link2,
   MessageSquare,
@@ -11,7 +12,6 @@ import {
   PenTool,
   Plus,
   RefreshCw,
-  Search,
   Send,
   Square,
   UserCheck,
@@ -31,6 +31,7 @@ import {
 } from '../db/database';
 import { t } from '../i18n/translations';
 import { playAudioDataUrl, startVoiceRecording, type ActiveRecorder } from '../lib/audio';
+import { createNewFsrsCard } from '../lib/fsrs';
 import {
   decodeTeacherInvite,
   fetchFullGistState,
@@ -41,14 +42,15 @@ import {
   type TeacherPackPayload,
 } from '../lib/gistSync';
 import { speakRussian } from '../lib/tts';
-import { stripStress } from '../lib/stress';
+import { sortVocabShortestFirst } from '../lib/wordOrder';
+import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
 
 interface TeacherDashboardProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
 }
 
-type TeacherTab = 'overview' | 'handwriting' | 'words' | 'sync';
+type TeacherTab = 'overview' | 'handwriting' | 'pronunciation' | 'sync';
 
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   settings,
@@ -64,42 +66,67 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [inviteText, setInviteText] = useState('');
   const [generalNoteText, setGeneralNoteText] = useState('');
 
+  // Teacher's OWN cursive handwriting specimen composer (for Alphabet!)
+  const specimenCanvasRef = useRef<SPenCanvasHandle>(null);
+  const [specimenLetterId, setSpecimenLetterId] = useState<string>(CYRILLIC_ALPHABET[0].id);
+  const [specimenComment, setSpecimenComment] = useState('');
+
+  // Student handwriting feedback drafts
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [ratingDrafts, setRatingDrafts] = useState<
     Record<string, 'great' | 'good' | 'practice'>
   >({});
 
-  // Single clean Add-Word form
+  // Russian-first single-card pronunciation recorder
+  const [audioCardIdx, setAudioCardIdx] = useState(0);
+  const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
+  const recorderRef = useRef<ActiveRecorder | null>(null);
+
+  // Add new word form
+  const [showAddWord, setShowAddWord] = useState(false);
   const [newWord, setNewWord] = useState({
     stressed: '',
     meaning: '',
     gender: 'none' as Gender,
     pos: 'noun' as PartOfSpeech,
     exampleRu: '',
-    exampleKo: '',
   });
   const [newWordAudio, setNewWordAudio] = useState<string | undefined>(undefined);
-  const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
-  const recorderRef = useRef<ActiveRecorder | null>(null);
-
-  // Optional collapsed extra voice picker (never shown by default!)
-  const [showOptionalAudio, setShowOptionalAudio] = useState(false);
-  const [wordSearch, setWordSearch] = useState('');
 
   const loadLocalFallback = async (): Promise<FullGistState> => {
-    const [vocab, letterProgress, dailyActivity, grammarSummary, submissions, letterAudios] =
-      await Promise.all([
-        db.vocab.toArray(),
-        db.letterProgress.toArray(),
-        db.dailyActivity.toArray(),
-        db.grammarSummary.get('summary'),
-        db.handwritingSubmissions.orderBy('createdAt').reverse().toArray(),
-        db.teacherLetterAudio.toArray(),
-      ]);
+    const [
+      vocab,
+      letterProgress,
+      dailyActivity,
+      grammarSummary,
+      submissions,
+      letterAudios,
+      letterSpecimens,
+    ] = await Promise.all([
+      db.vocab.toArray(),
+      db.letterProgress.toArray(),
+      db.dailyActivity.toArray(),
+      db.grammarSummary.get('summary'),
+      db.handwritingSubmissions.orderBy('createdAt').reverse().toArray(),
+      db.teacherLetterAudio.toArray(),
+      db.teacherLetterSpecimens.toArray(),
+    ]);
 
     const letterAudioMap: Record<string, { audioDataUrl: string; updatedAt: string }> = {};
     for (const a of letterAudios) {
       letterAudioMap[a.letterId] = { audioDataUrl: a.audioDataUrl, updatedAt: a.updatedAt };
+    }
+
+    const letterSpecimenMap: Record<
+      string,
+      { imageDataUrl: string; comment?: string; updatedAt: string }
+    > = {};
+    for (const sp of letterSpecimens) {
+      letterSpecimenMap[sp.letterId] = {
+        imageDataUrl: sp.imageDataUrl,
+        comment: sp.comment,
+        updatedAt: sp.updatedAt,
+      };
     }
 
     const wordAudioOverrides: Record<string, { audioDataUrl: string; updatedAt: string }> = {};
@@ -155,7 +182,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           state: v.card.state,
           reps: v.card.reps,
           lapses: v.card.lapses,
+          stability: v.card.stability,
           due: v.card.due instanceof Date ? v.card.due.toISOString() : String(v.card.due),
+          pronunciationReps: v.pronunciationCard?.reps ?? 0,
           pronunciationScore: v.pronunciationScore,
           studentAudio: v.studentAudio,
         })),
@@ -175,6 +204,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         customWords,
         wordAudioOverrides,
         letterAudio: letterAudioMap,
+        letterSpecimens: letterSpecimenMap,
         handwritingReviews,
       },
     };
@@ -219,7 +249,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       if (settings.syncConfig?.gistId && settings.syncConfig?.token) {
         await pushTeacherPackToGist(settings.syncConfig, nextPack);
       } else {
-        // Persist locally too when testing solo without Gist connected
         if (nextPack.generalNote?.text) {
           onUpdateSettings({
             teacherGeneralNote: nextPack.generalNote.text,
@@ -229,7 +258,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         for (const tw of nextPack.customWords) {
           const exists = await db.vocab.get(tw.id);
           if (!exists) {
-            const { createNewFsrsCard } = await import('../lib/fsrs');
             await db.vocab.put({
               ...tw,
               isCustom: true,
@@ -238,13 +266,29 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               updatedAt: tw.createdAt,
               card: createNewFsrsCard(new Date()),
             });
+          } else if (tw.teacherAudio) {
+            await db.vocab.update(tw.id, { teacherAudio: tw.teacherAudio });
           }
+        }
+        for (const [wordId, info] of Object.entries(nextPack.wordAudioOverrides)) {
+          await db.vocab.update(wordId, {
+            teacherAudio: info.audioDataUrl,
+            updatedAt: info.updatedAt,
+          });
         }
         for (const [letterId, a] of Object.entries(nextPack.letterAudio)) {
           await db.teacherLetterAudio.put({
             letterId,
             audioDataUrl: a.audioDataUrl,
             updatedAt: a.updatedAt,
+          });
+        }
+        for (const [letterId, sp] of Object.entries(nextPack.letterSpecimens ?? {})) {
+          await db.teacherLetterSpecimens.put({
+            letterId,
+            imageDataUrl: sp.imageDataUrl,
+            comment: sp.comment,
+            updatedAt: sp.updatedAt,
           });
         }
         for (const [subId, rev] of Object.entries(nextPack.handwritingReviews)) {
@@ -311,6 +355,42 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     );
   };
 
+  const handleSaveSpecimen = async () => {
+    if (!gistState) return;
+    const img = specimenCanvasRef.current?.exportSnapshot();
+    const existing = gistState.teacherPack.letterSpecimens?.[specimenLetterId];
+    const finalImg = img || existing?.imageDataUrl || '';
+    if (!finalImg && !specimenComment.trim()) {
+      setErrorMsg(
+        lang === 'ru'
+          ? 'Напишите букву или добавьте комментарий.'
+          : '캔버스에 필기체를 써주시거나 코멘트를 입력해 주세요.'
+      );
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextPack: TeacherPackPayload = {
+      ...gistState.teacherPack,
+      letterSpecimens: {
+        ...(gistState.teacherPack.letterSpecimens ?? {}),
+        [specimenLetterId]: {
+          imageDataUrl: finalImg,
+          comment: specimenComment.trim() || undefined,
+          updatedAt: now,
+        },
+      },
+      updatedAt: now,
+    };
+
+    await commitTeacherPack(
+      nextPack,
+      '선생님 필기 본보기와 코멘트가 학생 알파벳 화면에 반영되었습니다!',
+      'Ваш образец почерка и комментарий отправлены ученику!'
+    );
+    setSpecimenComment('');
+  };
+
   const handleSaveHandwritingFeedback = async (sub: HandwritingSubmission) => {
     if (!gistState) return;
     const comment = (commentDrafts[sub.id] ?? sub.teacherComment ?? '').trim();
@@ -338,6 +418,27 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     );
   };
 
+  const handleSaveWordAudio = async (wordId: string, audioDataUrl: string) => {
+    if (!gistState) return;
+    const now = new Date().toISOString();
+    const nextPack: TeacherPackPayload = {
+      ...gistState.teacherPack,
+      wordAudioOverrides: {
+        ...gistState.teacherPack.wordAudioOverrides,
+        [wordId]: { audioDataUrl, updatedAt: now },
+      },
+      customWords: gistState.teacherPack.customWords.map((cw) =>
+        cw.id === wordId ? { ...cw, teacherAudio: audioDataUrl } : cw
+      ),
+      updatedAt: now,
+    };
+    await commitTeacherPack(
+      nextPack,
+      '원어민 발음이 저장되었습니다! 학생 단어발음 탭에서 바로 들을 수 있어요.',
+      'Озвучка сохранена и отправлена ученику!'
+    );
+  };
+
   const handleAddTeacherWord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gistState || !newWord.stressed.trim() || !newWord.meaning.trim()) return;
@@ -352,7 +453,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       gender: newWord.gender,
       pos: newWord.pos,
       exampleRu: newWord.exampleRu.trim() || newWord.stressed.trim(),
-      exampleKo: newWord.exampleKo.trim() || newWord.meaning.trim(),
+      exampleKo: newWord.meaning.trim(),
       teacherAudio: newWordAudio,
       createdAt: now,
     };
@@ -365,55 +466,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
     await commitTeacherPack(
       nextPack,
-      `단어 "${wordObj.stressed}"를 학생에게 보냈습니다!`,
-      `Слово «${wordObj.stressed}» отправлено ученику!`
+      `단어 "${wordObj.stressed}"가 학생 단어장에 추가되었습니다!`,
+      `Слово «${wordObj.stressed}» добавлено ученику!`
     );
 
-    setNewWord({
-      stressed: '',
-      meaning: '',
-      gender: 'none',
-      pos: 'noun',
-      exampleRu: '',
-      exampleKo: '',
-    });
+    setNewWord({ stressed: '', meaning: '', gender: 'none', pos: 'noun', exampleRu: '' });
     setNewWordAudio(undefined);
-  };
-
-  const handleSaveLetterAudio = async (letterId: string, audioDataUrl: string) => {
-    if (!gistState) return;
-    const now = new Date().toISOString();
-    const nextPack: TeacherPackPayload = {
-      ...gistState.teacherPack,
-      letterAudio: {
-        ...gistState.teacherPack.letterAudio,
-        [letterId]: { audioDataUrl, updatedAt: now },
-      },
-      updatedAt: now,
-    };
-    await commitTeacherPack(
-      nextPack,
-      '알파벳 원어민 발음을 보냈습니다!',
-      'Озвучка буквы отправлена ученику!'
-    );
-  };
-
-  const handleSaveExistingWordAudio = async (wordId: string, audioDataUrl: string) => {
-    if (!gistState) return;
-    const now = new Date().toISOString();
-    const nextPack: TeacherPackPayload = {
-      ...gistState.teacherPack,
-      wordAudioOverrides: {
-        ...gistState.teacherPack.wordAudioOverrides,
-        [wordId]: { audioDataUrl, updatedAt: now },
-      },
-      updatedAt: now,
-    };
-    await commitTeacherPack(
-      nextPack,
-      '단어 원어민 발음을 보냈습니다!',
-      'Озвучка слова отправлена ученику!'
-    );
+    setShowAddWord(false);
   };
 
   const handleConnectInvite = () => {
@@ -443,6 +502,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     void refreshData(cfg);
   };
 
+  // Derived student stats
   const studentProg = gistState?.studentProgress;
   const letterMap = useMemo(() => {
     const m = new Map<string, LetterProgress>();
@@ -451,11 +511,57 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   }, [studentProg]);
 
   const masteredLetters = (studentProg?.letterProgress ?? []).filter((l) => l.mastered).length;
-  const vocabList: SyncedVocabSummary[] = studentProg?.vocabProgress ?? [];
-  const mastered3Step = vocabList.filter((v) => (v.masteryStep ?? 1) >= 4).length;
-  const studentRecordings = vocabList.filter((v) => Boolean(v.studentAudio));
+  const vocabProgress: SyncedVocabSummary[] = studentProg?.vocabProgress ?? [];
+  const learnedWordsCount = vocabProgress.filter((v) => v.reps > 0).length;
+  const studentRecordings = vocabProgress.filter((v) => Boolean(v.studentAudio));
   const grammar: GrammarSummary = studentProg?.grammarSummary ?? DEFAULT_GRAMMAR_SUMMARY;
   const pct = (ok: number, tot: number) => (tot > 0 ? Math.round((ok / tot) * 100) : 0);
+
+  // Prioritized words for Russian-first Teacher Audio Card:
+  // Student's currently learned words FIRST (best learned first), then next shortest words!
+  const teacherAudioQueue = useMemo(() => {
+    const learned = [...vocabProgress]
+      .filter((v) => v.reps > 0)
+      .sort((a, b) => (b.stability ?? 0) - (a.stability ?? 0) || b.reps - a.reps);
+
+    const learnedIds = new Set(learned.map((l) => l.id));
+    const shortestBuiltins = sortVocabShortestFirst(INITIAL_VOCAB)
+      .filter((w) => !learnedIds.has(w.id))
+      .slice(0, 20)
+      .map((w) => ({
+        id: w.id,
+        stressed: w.stressed,
+        meaning: w.meaning,
+        reps: 0,
+      }));
+
+    const teacherAdded = (gistState?.teacherPack.customWords ?? [])
+      .filter((cw) => !learnedIds.has(cw.id))
+      .map((cw) => ({
+        id: cw.id,
+        stressed: cw.stressed,
+        meaning: cw.meaning,
+        reps: 0,
+      }));
+
+    return [
+      ...teacherAdded,
+      ...learned.map((l) => ({
+        id: l.id,
+        stressed: l.stressed,
+        meaning: l.meaning,
+        reps: l.reps,
+      })),
+      ...shortestBuiltins,
+    ];
+  }, [vocabProgress, gistState?.teacherPack.customWords]);
+
+  const currentAudioWord =
+    teacherAudioQueue[audioCardIdx % Math.max(1, teacherAudioQueue.length)] ?? null;
+  const currentAudioSaved = currentAudioWord
+    ? gistState?.teacherPack.wordAudioOverrides[currentAudioWord.id]?.audioDataUrl ??
+      gistState?.teacherPack.customWords.find((c) => c.id === currentAudioWord.id)?.teacherAudio
+    : undefined;
 
   const last14Days = useMemo(() => {
     const actMap = new Map<string, DailyActivity>();
@@ -476,21 +582,12 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   const maxDayVal = Math.max(5, ...last14Days.map((d) => d.total));
   const submissions = gistState?.handwriting.submissions ?? [];
-  const teacherWords = gistState?.teacherPack.customWords ?? [];
-
-  const optionalSearchWords = useMemo(() => {
-    const q = wordSearch.trim().toLowerCase();
-    if (!q) return [];
-    return INITIAL_VOCAB.filter(
-      (w) =>
-        stripStress(w.stressed).toLowerCase().includes(q) ||
-        w.meaning.toLowerCase().includes(q)
-    ).slice(0, 12);
-  }, [wordSearch]);
+  const selectedSpecimenLetter =
+    CYRILLIC_ALPHABET.find((l) => l.id === specimenLetterId) ?? CYRILLIC_ALPHABET[0];
 
   return (
     <div className="min-h-screen w-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col">
-      {/* Clean Top Header with Prominent Student Mode Switch */}
+      {/* Top Header */}
       <header className="surface border-x-0 border-t-0 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-sm">
@@ -504,8 +601,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   ? 'Облако подключено'
                   : '클라우드 동기화 연결됨'
                 : lang === 'ru'
-                  ? 'Локальный просмотр (это устройство)'
-                  : '현재 기기 데이터 미리보기'}
+                  ? 'Локальный просмотр'
+                  : '현재 기기 미리보기'}
             </div>
           </div>
         </div>
@@ -541,20 +638,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </div>
       </header>
 
-      {/* Clean Navigation Tabs */}
+      {/* Tabs */}
       <div className="px-4 lg:px-6 pt-3 pb-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 overflow-x-auto">
         {(
           [
             { id: 'overview', label: t(lang, 'tNavOverview'), icon: BarChart3 },
             {
-              id: 'handwriting',
-              label: `${t(lang, 'tNavHandwriting')} (${submissions.length})`,
-              icon: PenTool,
+              id: 'pronunciation',
+              label: lang === 'ru' ? 'Озвучка слов (RU)' : '단어 발음 녹음',
+              icon: Mic,
             },
             {
-              id: 'words',
-              label: lang === 'ru' ? `Слова (${teacherWords.length})` : `단어 출제 (${teacherWords.length})`,
-              icon: Plus,
+              id: 'handwriting',
+              label: `${lang === 'ru' ? 'Прописи' : '필기체 본보기·첨삭'} (${submissions.length})`,
+              icon: PenTool,
             },
             { id: 'sync', label: t(lang, 'tNavSettings'), icon: Link2 },
           ] as const
@@ -579,7 +676,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         })}
       </div>
 
-      {/* Feedback Banner */}
       {(statusMsg || errorMsg) && (
         <div className="px-4 lg:px-6 pt-3 max-w-5xl w-full mx-auto">
           {statusMsg && (
@@ -596,9 +692,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </div>
       )}
 
-      {/* Main Content */}
       <main className="flex-1 p-4 lg:p-6 max-w-5xl w-full mx-auto space-y-5">
-        {/* TAB 1: CLEAN OVERVIEW */}
+        {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -610,9 +705,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
               <div className="surface rounded-2xl p-4">
                 <div className="text-xs text-[var(--text-secondary)]">
-                  {lang === 'ru' ? 'Освоено слов (3 шага)' : '3단계 마스터 단어'}
+                  {lang === 'ru' ? 'Изучено слов (Anki)' : 'Anki 학습 단어'}
                 </div>
-                <div className="text-2xl font-bold text-emerald-400 mt-1">{mastered3Step}</div>
+                <div className="text-2xl font-bold text-emerald-400 mt-1">{learnedWordsCount}</div>
               </div>
               <div className="surface rounded-2xl p-4">
                 <div className="text-xs text-[var(--text-secondary)]">{t(lang, 'grammarProgress')}</div>
@@ -626,19 +721,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
               <div className="surface rounded-2xl p-4">
                 <div className="text-xs text-[var(--text-secondary)]">
-                  {lang === 'ru' ? 'Прислано прописей' : '제출된 S펜 필기'}
+                  {lang === 'ru' ? 'Прислано прописей' : '제출된 필기'}
                 </div>
                 <div className="text-2xl font-bold text-rose-400 mt-1">{submissions.length}</div>
               </div>
             </div>
 
-            {/* 1-Line Encouragement / Note */}
             <div className="surface rounded-2xl p-5 space-y-3">
               <div className="flex items-center gap-2 font-bold text-sm">
                 <MessageSquare className="w-4 h-4 text-emerald-400" />
                 <span>
                   {lang === 'ru'
-                    ? 'Короткое сообщение ученику (появится на главном экране)'
+                    ? 'Короткое сообщение ученику'
                     : '학생 홈 화면에 띄울 한 줄 응원·피드백'}
                 </span>
               </div>
@@ -662,7 +756,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
             </div>
 
-            {/* 14-Day Activity Chart */}
             <div className="surface rounded-2xl p-5 space-y-3">
               <h3 className="font-bold text-sm">{t(lang, 'recent14Days')}</h3>
               <div className="h-32 flex items-end gap-1.5 pt-4">
@@ -684,35 +777,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
             </div>
 
-            {/* Compact 33-Letter Progress Pills */}
-            <div className="surface rounded-2xl p-5 space-y-3">
-              <h3 className="font-bold text-sm">{t(lang, 'alphabetProgress')}</h3>
-              <div className="flex flex-wrap gap-1.5">
-                {[...CYRILLIC_ALPHABET]
-                  .sort((a, b) => a.order - b.order)
-                  .map((l) => {
-                    const p = letterMap.get(l.id);
-                    const cls = p?.mastered
-                      ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-400'
-                      : 'surface-2 text-[var(--text-muted)]';
-                    return (
-                      <div
-                        key={l.id}
-                        className={`w-10 h-10 rounded-xl border flex items-center justify-center font-cyrillic font-bold text-sm ${cls}`}
-                      >
-                        {l.upper}
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-
-            {/* Student Voice Recordings (shown only if student recorded any) */}
             {studentRecordings.length > 0 && (
               <div className="surface rounded-2xl p-5 space-y-3">
                 <h3 className="font-bold text-sm flex items-center gap-2">
                   <Mic className="w-4 h-4 text-blue-400" />
-                  <span>{t(lang, 'studentRecordings')}</span>
+                  <span>
+                    {lang === 'ru' ? 'Записи произношения ученика' : '학생이 녹음한 단어 발음 듣기'}
+                  </span>
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {studentRecordings.map((w) => (
@@ -743,355 +814,381 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         )}
 
-        {/* TAB 2: HANDWRITING GALLERY (with optional per-letter voice recording!) */}
-        {activeTab === 'handwriting' && (
-          <div className="space-y-4">
-            <h2 className="font-bold text-lg">{t(lang, 'handwritingQueue')}</h2>
-            {submissions.length === 0 ? (
-              <div className="surface rounded-2xl p-10 text-center text-sm text-[var(--text-muted)]">
-                {t(lang, 'noHandwritingYet')}
+        {/* TAB 2: RUSSIAN-FIRST PRONUNCIATION RECORDER (1 clean card at a time!) */}
+        {activeTab === 'pronunciation' && (
+          <div className="max-w-2xl mx-auto space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-bold text-base">
+                  {lang === 'ru'
+                    ? 'Озвучка слов (сначала русское слово)'
+                    : '단어 발음 녹음 (러시아어 먼저 보기)'}
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {lang === 'ru'
+                    ? 'Показаны слова, которые ученик сейчас учит. Запишите только те, что хотите!'
+                    : '학생이 현재 공부 중인 단어 위주로 1개씩 보여줍니다. 원하시는 단어만 편하게 녹음해 주세요!'}
+                </p>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {submissions.map((sub) => {
-                  const letter = CYRILLIC_ALPHABET.find((l) => l.id === sub.letterId);
-                  const existingReview = gistState?.teacherPack.handwritingReviews[sub.id];
-                  const draftComment =
-                    commentDrafts[sub.id] ?? existingReview?.teacherComment ?? sub.teacherComment ?? '';
-                  const draftRating =
-                    ratingDrafts[sub.id] ?? existingReview?.teacherRating ?? sub.teacherRating ?? 'good';
-                  const savedAudio = gistState?.teacherPack.letterAudio[sub.letterId]?.audioDataUrl;
-                  const recKey = `hw-letter-${sub.letterId}`;
-                  const isRec = recordingTarget === recKey;
+              <button
+                type="button"
+                onClick={() => setShowAddWord((v) => !v)}
+                className="flex items-center gap-1 px-3.5 py-2 rounded-xl surface-2 text-xs font-bold hover:border-emerald-400 shrink-0"
+              >
+                <Plus className="w-4 h-4 text-emerald-400" />
+                <span>{lang === 'ru' ? 'Новое слово' : '새 단어 추가'}</span>
+              </button>
+            </div>
 
-                  return (
-                    <div key={sub.id} className="surface rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="px-3 py-1 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] font-cyrillic font-bold text-base">
-                            {letter ? `${letter.upper} ${letter.lower}` : sub.letterId}
-                          </span>
-                          <span className="text-xs text-[var(--text-muted)]">
-                            {new Date(sub.createdAt).toLocaleString(lang === 'ru' ? 'ru-RU' : 'ko-KR')}
-                          </span>
-                        </div>
+            {showAddWord && (
+              <form onSubmit={handleAddTeacherWord} className="surface rounded-2xl p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    required
+                    placeholder={lang === 'ru' ? 'Русское слово (напр. кот)' : '러시아어 단어'}
+                    value={newWord.stressed}
+                    onChange={(e) => setNewWord({ ...newWord, stressed: e.target.value })}
+                    className="px-3 py-2 rounded-xl surface-2 text-sm outline-none font-cyrillic"
+                  />
+                  <input
+                    required
+                    placeholder={lang === 'ru' ? 'Значение (EN / KO)' : '뜻 (한국어 / 영어)'}
+                    value={newWord.meaning}
+                    onChange={(e) => setNewWord({ ...newWord, meaning: e.target.value })}
+                    className="px-3 py-2 rounded-xl surface-2 text-sm outline-none"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void toggleRecording('new-word', setNewWordAudio)}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold ${
+                      recordingTarget === 'new-word'
+                        ? 'bg-rose-500 text-white animate-pulse'
+                        : 'surface-2 text-[var(--accent)]'
+                    }`}
+                  >
+                    {recordingTarget === 'new-word' ? (
+                      <Square className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mic className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {recordingTarget === 'new-word'
+                        ? t(lang, 'stopRecording')
+                        : newWordAudio
+                          ? '✓ 녹음됨 (다시 녹음)'
+                          : lang === 'ru'
+                            ? 'Записать голос'
+                            : '발음 녹음 (선택)'}
+                    </span>
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold"
+                  >
+                    {lang === 'ru' ? 'Добавить' : '단어 추가'}
+                  </button>
+                </div>
+              </form>
+            )}
 
-                        {/* Optional 1-tap voice recording ONLY for this practiced letter */}
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void toggleRecording(recKey, (url) =>
-                                void handleSaveLetterAudio(sub.letterId, url)
-                              )
-                            }
-                            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                              isRec
-                                ? 'bg-rose-500 text-white animate-pulse'
-                                : 'surface-2 text-[var(--text-secondary)] hover:text-[var(--accent)]'
-                            }`}
-                            title="선택 사항: 이 글자 원어민 발음 녹음"
-                          >
-                            {isRec ? <Square className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
-                            <span>
-                              {isRec
-                                ? lang === 'ru'
-                                  ? 'Стоп'
-                                  : '중지'
-                                : lang === 'ru'
-                                  ? 'Озвучить (по желанию)'
-                                  : '발음 녹음(선택)'}
-                            </span>
-                          </button>
-                          {savedAudio && (
-                            <button
-                              type="button"
-                              onClick={() => void playAudioDataUrl(savedAudio)}
-                              className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400"
-                            >
-                              <Volume2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
+            {/* Single Focused Russian-First Card */}
+            {currentAudioWord && (
+              <div className="surface rounded-3xl p-7 text-center space-y-6">
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                  <span>
+                    {(audioCardIdx % teacherAudioQueue.length) + 1} / {teacherAudioQueue.length}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full font-semibold ${
+                      currentAudioSaved
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'surface-2 text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {currentAudioSaved
+                      ? lang === 'ru'
+                        ? '✓ Озвучено вами'
+                        : '✓ 원어민 녹음 완료'
+                      : lang === 'ru'
+                        ? 'Ещё не озвучено'
+                        : '미녹음 (선택)'}
+                  </span>
+                </div>
 
-                      <img
-                        src={sub.imageDataUrl}
-                        alt={`Handwriting ${sub.letterId}`}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[#faf6ec]"
-                      />
+                {/* RUSSIAN WORD SHOWN FIRST & LARGEST */}
+                <div className="py-4 space-y-2">
+                  <div className="font-cyrillic text-5xl font-bold tracking-tight">
+                    {currentAudioWord.stressed}
+                  </div>
+                  <div className="text-base text-[var(--text-secondary)]">
+                    {currentAudioWord.meaning}
+                  </div>
+                </div>
 
-                      <div className="flex items-center gap-1.5">
-                        {(
-                          [
-                            { id: 'great', label: lang === 'ru' ? '⭐ Отлично' : '⭐ 최고' },
-                            { id: 'good', label: lang === 'ru' ? '👍 Хорошо' : '👍 좋음' },
-                            { id: 'practice', label: lang === 'ru' ? '✍️ Ещё раз' : '✍️ 조금 더' },
-                          ] as const
-                        ).map((r) => (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onClick={() => setRatingDrafts((d) => ({ ...d, [sub.id]: r.id }))}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
-                              draftRating === r.id
-                                ? 'bg-emerald-500 text-white'
-                                : 'surface-2 text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {r.label}
-                          </button>
-                        ))}
-                      </div>
+                {/* Record & Listen Controls */}
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void toggleRecording(`card-${currentAudioWord.id}`, (url) =>
+                        void handleSaveWordAudio(currentAudioWord.id, url)
+                      )
+                    }
+                    className={`flex items-center gap-2 px-6 py-4 rounded-2xl text-sm font-bold shadow-sm transition ${
+                      recordingTarget === `card-${currentAudioWord.id}`
+                        ? 'bg-rose-500 text-white animate-pulse'
+                        : 'bg-emerald-500 text-white hover:opacity-95'
+                    }`}
+                  >
+                    {recordingTarget === `card-${currentAudioWord.id}` ? (
+                      <Square className="w-5 h-5" />
+                    ) : (
+                      <Mic className="w-5 h-5" />
+                    )}
+                    <span>
+                      {recordingTarget === `card-${currentAudioWord.id}`
+                        ? t(lang, 'stopRecording')
+                        : currentAudioSaved
+                          ? lang === 'ru'
+                            ? 'Перезаписать голос'
+                            : '다시 녹음하기'
+                          : lang === 'ru'
+                            ? 'Записать моё произношение'
+                            : '이 단어 발음 녹음하기'}
+                    </span>
+                  </button>
 
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={draftComment}
-                          onChange={(e) =>
-                            setCommentDrafts((d) => ({ ...d, [sub.id]: e.target.value }))
-                          }
-                          placeholder={t(lang, 'leaveFeedbackPlaceholder')}
-                          className="flex-1 px-3 py-2 rounded-xl surface-2 text-xs outline-none focus:border-emerald-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleSaveHandwritingFeedback(sub)}
-                          disabled={syncing || !draftComment.trim()}
-                          className="px-3.5 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold disabled:opacity-40 shrink-0"
-                        >
-                          {lang === 'ru' ? 'Отправить' : '전송'}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                  {currentAudioSaved ? (
+                    <button
+                      type="button"
+                      onClick={() => void playAudioDataUrl(currentAudioSaved)}
+                      className="flex items-center gap-1.5 px-4 py-4 rounded-2xl bg-blue-500/15 text-blue-400 text-sm font-bold"
+                    >
+                      <Volume2 className="w-5 h-5" />
+                      <span>{lang === 'ru' ? 'Слушать' : '내 녹음 듣기'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => speakRussian(currentAudioWord.stressed, 0.9)}
+                      className="flex items-center gap-1.5 px-4 py-4 rounded-2xl surface-2 text-xs font-semibold text-[var(--text-secondary)]"
+                    >
+                      <Volume2 className="w-4 h-4" />
+                      <span>TTS</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Prev / Next Word */}
+                <div className="flex items-center justify-between pt-4 border-t border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAudioCardIdx(
+                        (i) => (i - 1 + teacherAudioQueue.length) % teacherAudioQueue.length
+                      )
+                    }
+                    className="flex items-center gap-1 px-4 py-2.5 rounded-xl surface-2 text-xs font-bold"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>{lang === 'ru' ? 'Назад' : '이전 단어'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAudioCardIdx((i) => (i + 1) % teacherAudioQueue.length)}
+                    className="flex items-center gap-1 px-5 py-2.5 rounded-xl bg-[var(--accent)] text-white text-xs font-bold"
+                  >
+                    <span>{lang === 'ru' ? 'Следующее слово' : '다음 단어'}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             )}
           </div>
         )}
 
-        {/* TAB 3: SIMPLE & ZERO-PRESSURE WORD CREATOR */}
-        {activeTab === 'words' && (
-          <div className="space-y-5">
-            <form onSubmit={handleAddTeacherWord} className="surface rounded-2xl p-5 space-y-4">
+        {/* TAB 3: TEACHER CURSIVE SPECIMEN COMPOSER + STUDENT HANDWRITING REVIEW */}
+        {activeTab === 'handwriting' && (
+          <div className="space-y-6">
+            {/* A. Teacher writes their OWN cursive specimen + comment for any letter! */}
+            <div className="surface rounded-2xl p-5 space-y-4">
               <div>
-                <h2 className="font-bold text-base flex items-center gap-2">
-                  <Plus className="w-5 h-5 text-emerald-400" />
-                  <span>{t(lang, 'addWordForStudent')}</span>
+                <h2 className="font-bold text-base">
+                  ✍️{' '}
+                  {lang === 'ru'
+                    ? 'Написать свой образец прописи + комментарий для ученика'
+                    : '선생님 실제 필기체 본보기 작성 + 코멘트 남기기'}
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                   {lang === 'ru'
-                    ? 'Добавьте 1 слово, которое хотите дать другу. Озвучка — только по желанию!'
-                    : '친구에게 알려주고 싶은 단어 1개를 가볍게 올려주세요. 음성 녹음은 원할 때만 선택하시면 됩니다.'}
+                    ? 'Выберите букву, напишите её своим почерком (мышкой или пальцем) и оставьте совет — ученик увидит это прямо в Прописях!'
+                    : '원하는 알파벳을 고르고 선생님 본인의 필기체로 직접 써주시면 학생 필기체 화면에 바로 표시됩니다.'}
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  required
-                  placeholder={lang === 'ru' ? 'Русское слово (напр. молоде́ц)' : '러시아어 단어 (예: молоде́ц)'}
-                  value={newWord.stressed}
-                  onChange={(e) => setNewWord({ ...newWord, stressed: e.target.value })}
-                  className="px-3.5 py-2.5 rounded-xl surface-2 text-sm outline-none font-cyrillic"
-                />
-                <input
-                  required
-                  placeholder={lang === 'ru' ? 'Перевод (EN или KO)' : '뜻 (한국어 또는 영어)'}
-                  value={newWord.meaning}
-                  onChange={(e) => setNewWord({ ...newWord, meaning: e.target.value })}
-                  className="px-3.5 py-2.5 rounded-xl surface-2 text-sm outline-none"
-                />
-                <input
-                  placeholder={lang === 'ru' ? 'Короткий пример (необязательно)' : '짧은 예문 (선택)'}
-                  value={newWord.exampleRu}
-                  onChange={(e) => setNewWord({ ...newWord, exampleRu: e.target.value })}
-                  className="px-3.5 py-2.5 rounded-xl surface-2 text-sm outline-none"
-                />
-                <select
-                  value={newWord.gender}
-                  onChange={(e) => setNewWord({ ...newWord, gender: e.target.value as Gender })}
-                  className="px-3.5 py-2.5 rounded-xl surface-2 text-sm outline-none"
-                >
-                  <option value="none">{lang === 'ru' ? 'Род (необязательно)' : '성별 (선택)'}</option>
-                  <option value="m">남성 (м.)</option>
-                  <option value="f">여성 (ж.)</option>
-                  <option value="n">중성 (ср.)</option>
-                </select>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void toggleRecording('new-word', setNewWordAudio)}
-                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
-                      recordingTarget === 'new-word'
-                        ? 'bg-rose-500 text-white animate-pulse'
-                        : 'surface-2 text-[var(--text-primary)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    {recordingTarget === 'new-word' ? (
-                      <Square className="w-4 h-4" />
-                    ) : (
-                      <Mic className="w-4 h-4 text-[var(--accent)]" />
-                    )}
-                    <span>
-                      {recordingTarget === 'new-word'
-                        ? t(lang, 'stopRecording')
-                        : lang === 'ru'
-                          ? 'Записать голос (необязательно)'
-                          : '내 목소리 녹음 (선택)'}
-                    </span>
-                  </button>
-
-                  {newWordAudio && (
-                    <button
-                      type="button"
-                      onClick={() => void playAudioDataUrl(newWordAudio)}
-                      className="flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-semibold"
-                    >
-                      <Volume2 className="w-4 h-4" />
-                      <span>{lang === 'ru' ? 'Слушать' : '들어보기'}</span>
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={syncing}
-                  className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-500 text-white text-sm font-bold disabled:opacity-50"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>{lang === 'ru' ? 'Отправить слово' : '단어 보내기'}</span>
-                </button>
-              </div>
-            </form>
-
-            {/* List of words personally added by Teacher */}
-            {teacherWords.length > 0 && (
-              <div className="surface rounded-2xl p-5 space-y-3">
-                <h3 className="font-bold text-sm">
-                  {lang === 'ru' ? 'Слова, добавленные вами' : '내가 출제한 단어 목록'}
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {teacherWords.map((w) => (
-                    <div
-                      key={w.id}
-                      className="surface-2 rounded-xl p-3 flex items-center justify-between gap-2"
-                    >
-                      <div>
-                        <div className="font-cyrillic font-bold text-sm">{w.stressed}</div>
-                        <div className="text-xs text-[var(--text-secondary)]">{w.meaning}</div>
-                      </div>
+              {/* Letter Picker */}
+              <div className="flex flex-wrap gap-1.5">
+                {[...CYRILLIC_ALPHABET]
+                  .sort((a, b) => a.order - b.order)
+                  .map((l) => {
+                    const active = l.id === specimenLetterId;
+                    const hasSpecimen = Boolean(gistState?.teacherPack.letterSpecimens?.[l.id]);
+                    return (
                       <button
+                        key={l.id}
                         type="button"
-                        onClick={() =>
-                          w.teacherAudio
-                            ? void playAudioDataUrl(w.teacherAudio)
-                            : speakRussian(w.stressed, 0.9)
-                        }
-                        className={`p-2 rounded-lg ${
-                          w.teacherAudio
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        onClick={() => {
+                          setSpecimenLetterId(l.id);
+                          setSpecimenComment(
+                            gistState?.teacherPack.letterSpecimens?.[l.id]?.comment ?? ''
+                          );
+                        }}
+                        className={`w-9 h-9 rounded-lg font-cyrillic text-sm font-bold transition ${
+                          active
+                            ? 'bg-emerald-500 text-white'
+                            : hasSpecimen
+                              ? 'bg-emerald-500/18 text-emerald-400 border border-emerald-500/40'
+                              : 'surface-2 text-[var(--text-primary)]'
                         }`}
                       >
-                        <Volume2 className="w-4 h-4" />
+                        {l.upper}
                       </button>
-                    </div>
-                  ))}
-                </div>
+                    );
+                  })}
               </div>
-            )}
 
-            {/* Collapsible Optional Search-to-Record (Hidden by default so zero pressure!) */}
-            <div className="surface rounded-2xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowOptionalAudio((v) => !v)}
-                className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <span>
-                  {lang === 'ru'
-                    ? '🎤 Дополнительно: найти конкретное слово из базы и озвучить его (по желанию)'
-                    : '🎤 선택 사항: 기존 기본 단어 중 원하는 단어만 검색해서 내 발음 입히기'}
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 transition-transform ${showOptionalAudio ? 'rotate-180' : ''}`}
+              {/* Teacher Drawing Canvas (Touch + Mouse + Pen all allowed!) */}
+              <div className="h-[240px]">
+                <SPenCanvas
+                  ref={specimenCanvasRef}
+                  ghostText={`${selectedSpecimenLetter.upper} ${selectedSpecimenLetter.lower}`}
+                  ghostCursive
+                  ghostFontSize={120}
+                  spenOnlyMode={false}
+                  showGuides
+                  ghostOpacity={0.12}
+                  resetKey={specimenLetterId}
+                  compact
+                  placeholderHint={
+                    lang === 'ru'
+                      ? `Напишите здесь «${selectedSpecimenLetter.upper} ${selectedSpecimenLetter.lower}» своим почерком`
+                      : `여기에 「${selectedSpecimenLetter.upper} ${selectedSpecimenLetter.lower}」 선생님 필기체를 써주세요`
+                  }
                 />
-              </button>
+              </div>
 
-              {showOptionalAudio && (
-                <div className="px-5 pb-5 space-y-3 border-t border-[var(--border-subtle)] pt-3">
-                  <div className="relative">
-                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-                    <input
-                      type="text"
-                      value={wordSearch}
-                      onChange={(e) => setWordSearch(e.target.value)}
-                      placeholder={
-                        lang === 'ru'
-                          ? 'Введите слово для поиска (напр. привет)...'
-                          : '원하는 단어를 검색하세요 (예: привет, 엄마)...'
-                      }
-                      className="w-full pl-9 pr-3 py-2 rounded-xl surface-2 text-xs outline-none"
-                    />
-                  </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={specimenComment}
+                  onChange={(e) => setSpecimenComment(e.target.value)}
+                  placeholder={
+                    lang === 'ru'
+                      ? 'Комментарий к этой букве (напр. как правильно соединять)...'
+                      : '이 글자 필기 팁/코멘트 (선택)...'
+                  }
+                  className="flex-1 px-3.5 py-2.5 rounded-xl surface-2 text-xs outline-none focus:border-emerald-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveSpecimen()}
+                  disabled={syncing}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-bold shrink-0"
+                >
+                  {lang === 'ru' ? 'Сохранить образец и комментарий' : '필기 본보기 · 코멘트 저장'}
+                </button>
+              </div>
+            </div>
 
-                  {optionalSearchWords.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {optionalSearchWords.map((w) => {
-                        const recKey = `opt-word-${w.id}`;
-                        const isRec = recordingTarget === recKey;
-                        const savedAudio =
-                          gistState?.teacherPack.wordAudioOverrides[w.id]?.audioDataUrl;
-                        return (
-                          <div
-                            key={w.id}
-                            className="surface-2 rounded-xl p-2.5 flex items-center justify-between gap-2"
+            {/* B. Student Submitted Handwriting Gallery */}
+            <div className="space-y-3">
+              <h3 className="font-bold text-base">{t(lang, 'handwritingQueue')}</h3>
+              {submissions.length === 0 ? (
+                <div className="surface rounded-2xl p-8 text-center text-sm text-[var(--text-muted)]">
+                  {t(lang, 'noHandwritingYet')}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {submissions.map((sub) => {
+                    const letter = CYRILLIC_ALPHABET.find((l) => l.id === sub.letterId);
+                    const existingReview = gistState?.teacherPack.handwritingReviews[sub.id];
+                    const draftComment =
+                      commentDrafts[sub.id] ??
+                      existingReview?.teacherComment ??
+                      sub.teacherComment ??
+                      '';
+                    const draftRating =
+                      ratingDrafts[sub.id] ??
+                      existingReview?.teacherRating ??
+                      sub.teacherRating ??
+                      'good';
+
+                    return (
+                      <div key={sub.id} className="surface rounded-2xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="px-3 py-1 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] font-cyrillic font-bold text-base">
+                            {letter ? `${letter.upper} ${letter.lower}` : sub.letterId}
+                          </span>
+                          <span className="text-xs text-[var(--text-muted)]">
+                            {new Date(sub.createdAt).toLocaleString(
+                              lang === 'ru' ? 'ru-RU' : 'ko-KR'
+                            )}
+                          </span>
+                        </div>
+
+                        <img
+                          src={sub.imageDataUrl}
+                          alt={`Handwriting ${sub.letterId}`}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[#faf6ec]"
+                        />
+
+                        <div className="flex items-center gap-1.5">
+                          {(
+                            [
+                              { id: 'great', label: lang === 'ru' ? '⭐ Отлично' : '⭐ 최고' },
+                              { id: 'good', label: lang === 'ru' ? '👍 Хорошо' : '👍 좋음' },
+                              { id: 'practice', label: lang === 'ru' ? '✍️ Ещё раз' : '✍️ 조금 더' },
+                            ] as const
+                          ).map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => setRatingDrafts((d) => ({ ...d, [sub.id]: r.id }))}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                                draftRating === r.id
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'surface-2 text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              {r.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={draftComment}
+                            onChange={(e) =>
+                              setCommentDrafts((d) => ({ ...d, [sub.id]: e.target.value }))
+                            }
+                            placeholder={t(lang, 'leaveFeedbackPlaceholder')}
+                            className="flex-1 px-3 py-2 rounded-xl surface-2 text-xs outline-none focus:border-emerald-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveHandwritingFeedback(sub)}
+                            disabled={syncing || !draftComment.trim()}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold disabled:opacity-40 shrink-0"
                           >
-                            <div>
-                              <div className="font-cyrillic font-bold text-sm">{w.stressed}</div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {w.meaning}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {savedAudio && (
-                                <button
-                                  type="button"
-                                  onClick={() => void playAudioDataUrl(savedAudio)}
-                                  className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400"
-                                >
-                                  <Volume2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void toggleRecording(recKey, (url) =>
-                                    void handleSaveExistingWordAudio(w.id, url)
-                                  )
-                                }
-                                className={`p-1.5 rounded-lg ${
-                                  isRec
-                                    ? 'bg-rose-500 text-white animate-pulse'
-                                    : 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                }`}
-                              >
-                                {isRec ? (
-                                  <Square className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Mic className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                            {lang === 'ru' ? 'Отправить' : '전송'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1103,11 +1200,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           <div className="space-y-4 max-w-2xl mx-auto">
             <div className="surface rounded-2xl p-6 space-y-4">
               <h2 className="font-bold text-base">{t(lang, 'syncSectionTitle')}</h2>
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                {lang === 'ru'
-                  ? 'Вставьте ссылку-приглашение от ученика, чтобы синхронизировать прогресс между двумя устройствами.'
-                  : '학생 기기 설정에서 복사한 「선생님 초대 링크」를 붙여넣으면 두 기기가 실시간 연동됩니다.'}
-              </p>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -1126,24 +1218,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </div>
               {settings.syncConfig?.gistId && (
                 <div className="surface-2 rounded-xl p-3 text-xs text-emerald-400">
-                  ✓ Connected Gist ID: <span className="font-mono">{settings.syncConfig.gistId}</span>
+                  ✓ Connected Gist ID:{' '}
+                  <span className="font-mono">{settings.syncConfig.gistId}</span>
                 </div>
               )}
-            </div>
-
-            <div className="surface rounded-2xl p-5 flex items-center justify-between gap-3">
-              <div className="text-xs text-[var(--text-secondary)]">
-                {lang === 'ru'
-                  ? 'Вернуться обратно в режим ученика на этом устройстве'
-                  : '이 기기에서 다시 학생 학습 화면으로 돌아가기'}
-              </div>
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ role: 'student' })}
-                className="px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-bold shrink-0"
-              >
-                {lang === 'ru' ? 'В режим ученика' : '학생 모드로 전환'}
-              </button>
             </div>
           </div>
         )}

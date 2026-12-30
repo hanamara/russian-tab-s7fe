@@ -26,7 +26,9 @@ export interface SyncedVocabSummary {
   state: number;
   reps: number;
   lapses: number;
+  stability?: number;
   due: string;
+  pronunciationReps?: number;
   pronunciationScore?: number;
   studentAudio?: string;
 }
@@ -68,6 +70,10 @@ export interface TeacherPackPayload {
   customWords: TeacherCustomWord[];
   wordAudioOverrides: Record<string, { audioDataUrl: string; updatedAt: string }>;
   letterAudio: Record<string, { audioDataUrl: string; updatedAt: string }>;
+  letterSpecimens?: Record<
+    string,
+    { imageDataUrl: string; comment?: string; updatedAt: string }
+  >;
   handwritingReviews: Record<
     string,
     {
@@ -102,6 +108,7 @@ const EMPTY_TEACHER_PACK: TeacherPackPayload = {
   customWords: [],
   wordAudioOverrides: {},
   letterAudio: {},
+  letterSpecimens: {},
   handwritingReviews: {},
 };
 
@@ -313,6 +320,32 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
     }
   }
 
+  // 1c-2. Merge Teacher Handwritten Cursive Specimens for Letters
+  for (const [letterId, spec] of Object.entries(teacherPack.letterSpecimens ?? {})) {
+    const existing = await db.teacherLetterSpecimens.get(letterId);
+    if (!existing || existing.updatedAt !== spec.updatedAt) {
+      await db.teacherLetterSpecimens.put({
+        letterId,
+        imageDataUrl: spec.imageDataUrl,
+        comment: spec.comment,
+        updatedAt: spec.updatedAt,
+      });
+      const letterObj = CYRILLIC_ALPHABET.find((l) => l.id === letterId);
+      const label = letterObj ? `${letterObj.upper} ${letterObj.lower}` : letterId;
+      await addNotifIfNew({
+        id: `letter-spec-${letterId}-${spec.updatedAt}`,
+        type: 'feedback',
+        titleKo: `선생님이 필기체 본보기(${label})를 직접 써줬어요!`,
+        titleRu: `Учитель написал образец прописи: ${label}`,
+        body: spec.comment || `${label} 선생님 필기체를 확인해 보세요!`,
+        targetTab: 'alphabet',
+        targetId: letterId,
+        createdAt: spec.updatedAt,
+        read: false,
+      });
+    }
+  }
+
   // 1d. Merge Teacher Handwriting Reviews
   for (const [subId, rev] of Object.entries(teacherPack.handwritingReviews ?? {})) {
     const existing = await db.handwritingSubmissions.get(subId);
@@ -384,7 +417,9 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
       state: v.card.state,
       reps: v.card.reps,
       lapses: v.card.lapses,
+      stability: v.card.stability,
       due: v.card.due instanceof Date ? v.card.due.toISOString() : String(v.card.due),
+      pronunciationReps: v.pronunciationCard?.reps ?? 0,
       pronunciationScore: v.pronunciationScore,
       studentAudio: v.studentAudio,
     })),

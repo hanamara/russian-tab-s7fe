@@ -17,6 +17,7 @@ export interface SyncConfig {
 
 export interface VocabRecord extends VocabItem {
   card: Card;
+  pronunciationCard?: Card;
   sketchDataUrl?: string;
   addedBy?: 'builtin' | 'student' | 'teacher';
   masteryStep?: MasteryStep;
@@ -57,6 +58,13 @@ export interface TeacherLetterAudio {
   updatedAt: string;
 }
 
+export interface TeacherLetterSpecimen {
+  letterId: string;
+  imageDataUrl: string;
+  comment?: string;
+  updatedAt: string;
+}
+
 export interface AppNotification {
   id: string;
   type: 'word' | 'audio' | 'feedback';
@@ -92,6 +100,9 @@ export interface AppSettings {
   syncConfig?: SyncConfig;
   teacherGeneralNote?: string;
   teacherGeneralNoteAt?: string;
+  dailyNewWordLimit?: number;
+  dailyNewWordsDate?: string;
+  dailyNewWordsStudied?: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -104,6 +115,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ttsRate: 0.85,
   showPropisiGuides: true,
   ghostOpacity: 0.22,
+  dailyNewWordLimit: 10,
 };
 
 export const DEFAULT_GRAMMAR_SUMMARY: GrammarSummary = {
@@ -123,6 +135,7 @@ class RussianStudyDB extends Dexie {
   settings!: EntityTable<AppSettings, 'id'>;
   handwritingSubmissions!: EntityTable<HandwritingSubmission, 'id'>;
   teacherLetterAudio!: EntityTable<TeacherLetterAudio, 'letterId'>;
+  teacherLetterSpecimens!: EntityTable<TeacherLetterSpecimen, 'letterId'>;
   notifications!: EntityTable<AppNotification, 'id'>;
   grammarSummary!: EntityTable<GrammarSummary, 'id'>;
 
@@ -142,6 +155,18 @@ class RussianStudyDB extends Dexie {
       settings: 'id',
       handwritingSubmissions: 'id, letterId, createdAt',
       teacherLetterAudio: 'letterId',
+      notifications: 'id, createdAt, read',
+      grammarSummary: 'id',
+    });
+
+    this.version(3).stores({
+      vocab: 'id, deckId, isCustom, addedBy, masteryStep',
+      letterProgress: 'letterId, mastered',
+      dailyActivity: 'date',
+      settings: 'id',
+      handwritingSubmissions: 'id, letterId, createdAt',
+      teacherLetterAudio: 'letterId',
+      teacherLetterSpecimens: 'letterId',
       notifications: 'id, createdAt, read',
       grammarSummary: 'id',
     });

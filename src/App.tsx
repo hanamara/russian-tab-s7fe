@@ -28,6 +28,7 @@ import { RoleGate } from './components/RoleGate';
 import { Dashboard } from './pages/Dashboard';
 import { AlphabetLab } from './pages/AlphabetLab';
 import { VocabStudy } from './pages/VocabStudy';
+import { PronunciationStudy } from './pages/PronunciationStudy';
 import { GrammarDrill } from './pages/GrammarDrill';
 import { Settings } from './pages/Settings';
 import { TeacherDashboard } from './pages/TeacherDashboard';
@@ -119,6 +120,7 @@ export function App() {
   const dailyActivities = useLiveQuery(() => db.dailyActivity.toArray(), []) ?? [];
   const handwritingSubmissions = useLiveQuery(() => db.handwritingSubmissions.toArray(), []) ?? [];
   const teacherLetterAudios = useLiveQuery(() => db.teacherLetterAudio.toArray(), []) ?? [];
+  const teacherLetterSpecimens = useLiveQuery(() => db.teacherLetterSpecimens.toArray(), []) ?? [];
   const notifications = useLiveQuery(() => db.notifications.toArray(), []) ?? [];
 
   useEffect(() => {
@@ -272,6 +274,7 @@ export function App() {
           <AlphabetLab
             letterProgress={letterProgress}
             teacherLetterAudios={teacherLetterAudios}
+            teacherLetterSpecimens={teacherLetterSpecimens}
             handwritingSubmissions={handwritingSubmissions}
             settings={settings}
             onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
@@ -283,6 +286,14 @@ export function App() {
             vocab={vocab}
             settings={settings}
             onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+            onTriggerSync={scheduleStudentSync}
+          />
+        )}
+        {activeTab === 'pronunciation' && (
+          <PronunciationStudy
+            vocab={vocab}
+            settings={settings}
+            onGoToVocab={() => setActiveTab('vocab')}
             onTriggerSync={scheduleStudentSync}
           />
         )}

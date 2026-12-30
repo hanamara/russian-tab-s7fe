@@ -23,6 +23,7 @@ import type {
   HandwritingSubmission,
   LetterProgress,
   TeacherLetterAudio,
+  TeacherLetterSpecimen,
 } from '../db/database';
 import { db, recordActivity } from '../db/database';
 import { t } from '../i18n/translations';
@@ -35,6 +36,7 @@ import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
 interface AlphabetLabProps {
   letterProgress: LetterProgress[];
   teacherLetterAudios: TeacherLetterAudio[];
+  teacherLetterSpecimens: TeacherLetterSpecimen[];
   handwritingSubmissions: HandwritingSubmission[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
@@ -44,6 +46,7 @@ interface AlphabetLabProps {
 export const AlphabetLab: React.FC<AlphabetLabProps> = ({
   letterProgress,
   teacherLetterAudios,
+  teacherLetterSpecimens,
   handwritingSubmissions,
   settings,
   onUpdateSettings,
@@ -57,7 +60,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
   const [selectedId, setSelectedId] = useState<string>(CYRILLIC_ALPHABET[0].id);
   const [traceTarget, setTraceTarget] = useState<'letter' | 'word'>('letter');
   const [currentStrokeCount, setCurrentStrokeCount] = useState(0);
-  const [justSaved, setJustSaved] = useState(false);
+  const [savedToast, setSavedToast] = useState<string | null>(null);
 
   // Quiz state
   const [quizKind, setQuizKind] = useState<'cursive-to-print' | 'sound-to-letter'>('cursive-to-print');
@@ -87,12 +90,16 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
   useEffect(() => {
     setCurrentStrokeCount(0);
-    setJustSaved(false);
   }, [currentLetter.id, traceTarget]);
 
   const teacherAudioForCurrent = useMemo(
     () => teacherLetterAudios.find((a) => a.letterId === currentLetter.id)?.audioDataUrl,
     [teacherLetterAudios, currentLetter.id]
+  );
+
+  const teacherSpecimenForCurrent = useMemo(
+    () => teacherLetterSpecimens.find((s) => s.letterId === currentLetter.id),
+    [teacherLetterSpecimens, currentLetter.id]
   );
 
   const latestSubmissionForCurrent = useMemo(
@@ -120,11 +127,12 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
   /**
    * Unified Single Action:
-   * Saves handwriting snapshot (for Teacher Mode) + marks letter completed + updates progress!
+   * Saves handwriting snapshot (for Teacher Mode) + marks letter completed + auto-advances to next letter!
    */
   const handleCompleteAndSave = async () => {
     const now = new Date().toISOString();
     const snapshot = canvasRef.current?.exportSnapshot();
+    const savedLetterLabel = `${currentLetter.upper} ${currentLetter.lower}`;
 
     if (snapshot) {
       await db.handwritingSubmissions.put({
@@ -145,7 +153,14 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
     await recordActivity({ lettersPracticed: 1 });
     onTriggerSync?.();
-    setJustSaved(true);
+
+    setSavedToast(
+      lang === 'ru'
+        ? `✓ «${savedLetterLabel}» сохранено!`
+        : `✓ 「${savedLetterLabel}」 저장 완료!`
+    );
+    window.setTimeout(() => setSavedToast(null), 2200);
+    stepLetter(1);
   };
 
   // Quiz generator
@@ -378,6 +393,27 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                   </button>
                 </div>
 
+                {/* Teacher's Own Handwritten Cursive Specimen & Comment */}
+                {teacherSpecimenForCurrent && (
+                  <div className="rounded-xl p-2.5 bg-emerald-500/10 border border-emerald-500/35 space-y-1.5">
+                    <div className="text-[11px] font-bold text-emerald-400">
+                      👩‍🏫 {lang === 'ru' ? 'Образец почерка учителя' : '선생님 실제 필기 본보기'}
+                    </div>
+                    {teacherSpecimenForCurrent.imageDataUrl && (
+                      <img
+                        src={teacherSpecimenForCurrent.imageDataUrl}
+                        alt="Teacher cursive specimen"
+                        className="w-full h-24 object-contain rounded-lg bg-[#faf6ec] border border-[var(--border-subtle)]"
+                      />
+                    )}
+                    {teacherSpecimenForCurrent.comment && (
+                      <div className="text-xs text-[var(--text-primary)] leading-relaxed">
+                        {teacherSpecimenForCurrent.comment}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Saved Handwriting Confirmation Thumbnail + Teacher Comment */}
                 {latestSubmissionForCurrent && (
                   <div className="surface-2 rounded-xl p-2.5 space-y-2">
@@ -487,46 +523,29 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                 resetKey={`${currentLetter.id}-${traceTarget}`}
                 onStrokeComplete={(cnt) => {
                   setCurrentStrokeCount(cnt);
-                  setJustSaved(false);
                 }}
               />
             </div>
 
-            {/* ONE UNIFIED SUBMIT / COMPLETE BAR */}
+            {/* ONE UNIFIED SUBMIT -> AUTO NEXT LETTER BAR */}
             <div className="flex items-center gap-2.5 shrink-0">
-              {!justSaved ? (
-                <button
-                  type="button"
-                  onClick={() => void handleCompleteAndSave()}
-                  className="flex-1 py-3.5 px-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition"
-                >
-                  <CheckCircle2 className="w-5 h-5" />
-                  <span>
-                    {lang === 'ru'
-                      ? 'Готово · Сохранить (и показать учителю)'
-                      : '작성 완료 · 저장하기 (진도 반영 & 선생님 공유)'}
-                  </span>
-                </button>
-              ) : (
-                <>
-                  <div className="flex-1 py-3 px-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 font-bold text-sm flex items-center justify-center gap-2">
-                    <CheckCircle2 className="w-5 h-5" />
-                    <span>
-                      {lang === 'ru'
-                        ? `Буква ${currentLetter.upper} сохранена!`
-                        : `「${currentLetter.upper} ${currentLetter.lower}」 저장 완료!`}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => stepLetter(1)}
-                    className="py-3 px-6 rounded-2xl bg-[var(--accent)] text-white font-bold text-sm flex items-center gap-1.5 shrink-0"
-                  >
-                    <span>{lang === 'ru' ? 'Следующая' : '다음 글자'}</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </>
+              {savedToast && (
+                <div className="px-3.5 py-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-xs font-bold shrink-0">
+                  {savedToast}
+                </div>
               )}
+              <button
+                type="button"
+                onClick={() => void handleCompleteAndSave()}
+                className="flex-1 py-3.5 px-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                <span>
+                  {lang === 'ru'
+                    ? 'Готово · Сохранить и следующая буква →'
+                    : '작성 완료 · 저장 후 다음 글자로 →'}
+                </span>
+              </button>
             </div>
           </div>
         </div>
