@@ -288,7 +288,7 @@ export const Settings: React.FC<SettingsProps> = ({
         <div>
           <h2 className="font-bold text-base">✍️ 갤럭시탭 S7 FE S펜 테스트 패드</h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            손바닥을 화면에 올려둔 채 S펜으로 써보며 팜 리젝션, 필압 변화, 사이드 버튼 지우개를 확인해 보세요.
+            손바닥을 화면에 올려둔 채 S펜으로 써보고, S펜 좌측 버튼을 누른 채 호버/드래그하여 지우개 전환과 지우개 영역 원 표시를 확인해 보세요.
           </p>
         </div>
         <div className="h-[260px]">

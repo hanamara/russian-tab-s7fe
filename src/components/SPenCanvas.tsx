@@ -3,10 +3,14 @@ import {
   Eraser,
   Grid,
   Hand,
+  Pause,
   PenTool,
+  Play,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import type { LetterStrokeGuide } from '../data/strokePaths';
+import { StrokeAnimationOverlay } from './StrokeAnimationOverlay';
 
 interface StrokePoint {
   x: number;
@@ -19,6 +23,7 @@ interface Stroke {
   color: string;
   baseWidth: number;
   isEraser: boolean;
+  eraserDiameter?: number;
 }
 
 export interface SPenCanvasProps {
@@ -28,6 +33,8 @@ export interface SPenCanvasProps {
   ghostCursive?: boolean;
   /** Ghost font size in px */
   ghostFontSize?: number;
+  /** Optional vector stroke-order animation guide (plays before pen touches screen) */
+  strokeGuide?: LetterStrokeGuide;
   /** Default palm rejection state */
   spenOnlyMode: boolean;
   onToggleSpenOnly?: (next: boolean) => void;
@@ -52,10 +59,34 @@ const PEN_COLORS = [
   { id: 'ink-emerald', label: '에메랄드', value: '#10b981' },
 ];
 
+const ERASER_SIZES = [
+  { id: 'sm', label: '소', diameter: 20 },
+  { id: 'md', label: '중', diameter: 34 },
+  { id: 'lg', label: '대', diameter: 52 },
+];
+
+/**
+ * Detects Galaxy Tab S Pen left-side barrel button or dedicated stylus eraser.
+ * Android Chrome / Samsung Internet maps S Pen side button to:
+ * - buttons bit 2 (0x02, secondary/barrel button -> buttons === 2 on hover, 3 when touching + holding button)
+ * - buttons bit 32 (0x20, eraser button -> buttons === 32 or 33)
+ * - button === 2 (barrel) or button === 5 (eraser)
+ */
+function isPenSideButtonPressed(e: PointerEvent | React.PointerEvent): boolean {
+  if (e.pointerType !== 'pen') return false;
+  return (
+    (e.buttons & 2) !== 0 ||
+    (e.buttons & 32) !== 0 ||
+    e.button === 2 ||
+    e.button === 5
+  );
+}
+
 export const SPenCanvas: React.FC<SPenCanvasProps> = ({
   ghostText = '',
   ghostCursive = true,
   ghostFontSize = 132,
+  strokeGuide,
   spenOnlyMode,
   onToggleSpenOnly,
   showGuides = true,
@@ -68,6 +99,7 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const eraserRingRef = useRef<HTMLDivElement>(null);
 
   const strokesRef = useRef<Stroke[]>([]);
   const activeStrokeRef = useRef<Stroke | null>(null);
@@ -76,10 +108,16 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
   const [strokeCount, setStrokeCount] = useState(0);
   const [selectedColor, setSelectedColor] = useState<string>('auto');
   const [penWidth, setPenWidth] = useState<number>(4.5);
+  const [eraserDiameter, setEraserDiameter] = useState<number>(34);
   const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
+  const [sideButtonActive, setSideButtonActive] = useState<boolean>(false);
   const [localGuides, setLocalGuides] = useState<boolean>(showGuides);
   const [ghostOpacity, setGhostOpacity] = useState<number>(initialGhostOpacity);
   const [lastPointerInfo, setLastPointerInfo] = useState<string | null>(null);
+
+  // Stroke-order animation playback state (auto-plays before pen touches down)
+  const [animPlaying, setAnimPlaying] = useState<boolean>(Boolean(strokeGuide));
+  const [animNonce, setAnimNonce] = useState<number>(0);
 
   useEffect(() => {
     setLocalGuides(showGuides);
@@ -91,9 +129,29 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
     return theme === 'sepia' || theme === 'light' ? '#1e293b' : '#f1f5f9';
   }, []);
 
+  // Direct DOM update for Samsung Notes-style eraser circle preview (0 React re-renders per move)
+  const updateEraserRing = useCallback(
+    (visible: boolean, x = 0, y = 0, diameter = eraserDiameter) => {
+      const ring = eraserRingRef.current;
+      if (!ring) return;
+      if (!visible) {
+        ring.style.opacity = '0';
+        return;
+      }
+      const r = diameter / 2;
+      ring.style.width = `${diameter}px`;
+      ring.style.height = `${diameter}px`;
+      ring.style.transform = `translate3d(${x - r}px, ${y - r}px, 0)`;
+      ring.style.opacity = '1';
+    },
+    [eraserDiameter]
+  );
+
   const drawSingleStroke = useCallback((ctx: CanvasRenderingContext2D, stroke: Stroke) => {
     const pts = stroke.points;
     if (pts.length === 0) return;
+
+    const eSize = stroke.eraserDiameter ?? 34;
 
     ctx.save();
     ctx.lineCap = 'round';
@@ -109,9 +167,11 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
 
     if (pts.length === 1) {
       const p = pts[0];
-      const radius = Math.max(1.2, (stroke.baseWidth * (0.45 + 0.85 * p.pressure)) / 2);
+      const radius = stroke.isEraser
+        ? eSize / 2
+        : Math.max(1.2, (stroke.baseWidth * (0.45 + 0.85 * p.pressure)) / 2);
       ctx.beginPath();
-      ctx.arc(p.x, p.y, stroke.isEraser ? radius * 2.5 : radius, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
       ctx.fillStyle = stroke.isEraser ? 'rgba(0,0,0,1)' : stroke.color;
       ctx.fill();
       ctx.restore();
@@ -128,7 +188,7 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
 
       const avgPressure = (prev.pressure + curr.pressure) / 2;
       const width = stroke.isEraser
-        ? stroke.baseWidth * 4.2
+        ? eSize
         : Math.max(1.2, stroke.baseWidth * (0.42 + 0.92 * avgPressure));
 
       ctx.beginPath();
@@ -182,23 +242,22 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
     return () => ro.disconnect();
   }, [redrawAll]);
 
-  // Auto-clear when switching letter / word / drill
+  // Auto-clear and auto-play stroke guide when switching letter / word / drill
   useEffect(() => {
     if (resetKey === undefined) return;
     strokesRef.current = [];
     activeStrokeRef.current = null;
     setStrokeCount(0);
+    setAnimPlaying(Boolean(strokeGuide));
+    setAnimNonce((n) => n + 1);
     redrawAll();
-  }, [resetKey, redrawAll]);
+  }, [resetKey, strokeGuide, redrawAll]);
 
   const toCanvasPoint = (e: PointerEvent | React.PointerEvent): StrokePoint => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
-    // Mouse events report pressure 0.5 when pressed, pen reports 0..1
     const rawPressure =
-      e.pointerType === 'pen'
-        ? Math.max(0.08, e.pressure || 0.5)
-        : 0.55;
+      e.pointerType === 'pen' ? Math.max(0.08, e.pressure || 0.5) : 0.55;
     return {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
@@ -216,10 +275,14 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
     e.currentTarget.setPointerCapture(e.pointerId);
     activePointerIdRef.current = e.pointerId;
 
-    // Detect S Pen barrel/side button (bitmask 32) or dedicated eraser tip (button 5)
-    const isSideButtonEraser =
-      e.pointerType === 'pen' && ((e.buttons & 32) !== 0 || e.button === 5);
-    const isEraser = tool === 'eraser' || isSideButtonEraser;
+    // Pause stroke animation as soon as the user starts writing
+    if (animPlaying) {
+      setAnimPlaying(false);
+    }
+
+    const sideBtn = isPenSideButtonPressed(e);
+    setSideButtonActive(sideBtn);
+    const isEraser = tool === 'eraser' || sideBtn;
 
     const pt = toCanvasPoint(e);
     activeStrokeRef.current = {
@@ -227,39 +290,95 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
       color: resolveInkColor(selectedColor),
       baseWidth: penWidth,
       isEraser,
+      eraserDiameter,
     };
+
+    if (isEraser) {
+      updateEraserRing(true, pt.x, pt.y, eraserDiameter);
+    } else {
+      updateEraserRing(false);
+    }
 
     const typeLabel =
       e.pointerType === 'pen'
-        ? `S펜 · 필압 ${Math.round(pt.pressure * 100)}%${isSideButtonEraser ? ' (버튼 지우개)' : ''}`
+        ? `S펜 · 필압 ${Math.round(pt.pressure * 100)}%${sideBtn ? ' · 사이드버튼 지우개' : ''}`
         : e.pointerType === 'mouse'
-          ? '마우스 입력'
-          : '터치 입력';
+          ? isEraser
+            ? '마우스 · 지우개'
+            : '마우스 입력'
+          : isEraser
+            ? '터치 · 지우개'
+            : '터치 입력';
     setLastPointerInfo(typeLabel);
     redrawAll();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    const pt = toCanvasPoint(e);
+    const sideBtn = isPenSideButtonPressed(e);
+
+    // 1. Handle S Pen Hover & Mouse Hover (NOT currently drawing)
+    if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) {
+      if (e.pointerType === 'pen' || e.pointerType === 'mouse') {
+        if (e.pointerType === 'pen') {
+          setSideButtonActive(sideBtn);
+        }
+        const shouldShowEraser = tool === 'eraser' || sideBtn;
+        updateEraserRing(shouldShowEraser, pt.x, pt.y, eraserDiameter);
+
+        if (e.pointerType === 'pen' && sideBtn) {
+          setLastPointerInfo('S펜 호버 · 사이드버튼 지우개 준비됨');
+        }
+      }
+      return;
+    }
+
+    // 2. Active Drawing / Erasing
     e.preventDefault();
+    if (e.pointerType === 'pen') {
+      setSideButtonActive(sideBtn);
+    }
+
+    const nowErasing = tool === 'eraser' || sideBtn;
+
+    // If user presses or releases the S Pen side button mid-stroke, seamlessly split the stroke!
+    if (nowErasing !== activeStrokeRef.current.isEraser) {
+      strokesRef.current = [...strokesRef.current, activeStrokeRef.current];
+      setStrokeCount(strokesRef.current.length);
+      activeStrokeRef.current = {
+        points: [pt],
+        color: resolveInkColor(selectedColor),
+        baseWidth: penWidth,
+        isEraser: nowErasing,
+        eraserDiameter,
+      };
+    }
 
     const nativeEvt = e.nativeEvent;
     const coalesced = nativeEvt.getCoalescedEvents?.() ?? [nativeEvt];
     const stroke = activeStrokeRef.current;
 
     for (const evt of coalesced) {
-      const pt = toCanvasPoint(evt);
+      const cpt = toCanvasPoint(evt);
       const last = stroke.points[stroke.points.length - 1];
-      const dx = pt.x - last.x;
-      const dy = pt.y - last.y;
+      const dx = cpt.x - last.x;
+      const dy = cpt.y - last.y;
       if (dx * dx + dy * dy >= 1.2) {
-        stroke.points.push(pt);
+        stroke.points.push(cpt);
       }
+    }
+
+    if (nowErasing) {
+      updateEraserRing(true, pt.x, pt.y, eraserDiameter);
+    } else {
+      updateEraserRing(false);
     }
 
     if (e.pointerType === 'pen') {
       setLastPointerInfo(
-        `S펜 · 필압 ${Math.round((e.pressure || 0.5) * 100)}%${stroke.isEraser ? ' (지우개)' : ''}`
+        `S펜 · 필압 ${Math.round((e.pressure || 0.5) * 100)}%${
+          sideBtn ? ' · 사이드버튼 지우개' : nowErasing ? ' · 지우개' : ''
+        }`
       );
     }
 
@@ -280,7 +399,23 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
         onStrokeComplete?.(nextCount);
       }
     }
+
+    // Keep ring visible on pen/mouse hover if still erasing, hide on finger lift
+    if (e.pointerType === 'touch') {
+      updateEraserRing(false);
+    } else {
+      const stillSideBtn = isPenSideButtonPressed(e);
+      setSideButtonActive(stillSideBtn);
+      const pt = toCanvasPoint(e);
+      updateEraserRing(tool === 'eraser' || stillSideBtn, pt.x, pt.y, eraserDiameter);
+    }
+
     redrawAll();
+  };
+
+  const handlePointerLeave = () => {
+    setSideButtonActive(false);
+    updateEraserRing(false);
   };
 
   const handleUndo = () => {
@@ -303,17 +438,22 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
     onToggleGuides?.(next);
   };
 
+  const effectiveEraserActive = tool === 'eraser' || sideButtonActive;
+
   return (
-    <div className="flex flex-col h-full w-full rounded-2xl overflow-hidden surface select-none">
+    <div
+      className="flex flex-col h-full w-full rounded-2xl overflow-hidden surface select-none"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {/* Pen / Eraser toggle */}
           <button
             type="button"
             onClick={() => setTool('pen')}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
-              tool === 'pen'
+              !effectiveEraserActive
                 ? 'bg-[var(--accent)] text-white shadow-sm'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
             }`}
@@ -327,67 +467,117 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
             type="button"
             onClick={() => setTool('eraser')}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
-              tool === 'eraser'
+              effectiveEraserActive
                 ? 'bg-rose-500 text-white shadow-sm'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
             }`}
-            title="지우개 (S펜 사이드 버튼으로도 동작)"
+            title="지우개 (S펜 좌측 버튼 누르고 있으면 자동 전환)"
           >
             <Eraser className="w-3.5 h-3.5" />
-            {!compact && <span>지우개</span>}
+            {!compact && <span>{sideButtonActive && tool !== 'eraser' ? 'S펜 지우개' : '지우개'}</span>}
           </button>
 
-          {/* Ink color dots */}
-          <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-[var(--border-subtle)]">
-            {PEN_COLORS.map((c) => {
-              const dotBg =
-                c.value === 'auto' ? 'linear-gradient(135deg, #f8fafc 50%, #1e293b 50%)' : c.value;
-              const active = selectedColor === c.value && tool === 'pen';
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedColor(c.value);
-                    setTool('pen');
-                  }}
-                  className={`w-5 h-5 rounded-full transition-transform ${
-                    active ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface-2)] scale-110' : 'opacity-75 hover:opacity-100'
-                  }`}
-                  style={{ background: dotBg }}
-                  title={c.label}
-                />
-              );
-            })}
-          </div>
-
-          {/* Pen thickness */}
-          {!compact && (
+          {/* Show Eraser Size selector (Samsung Notes style) when eraser is active, else pen colors */}
+          {effectiveEraserActive ? (
             <div className="flex items-center gap-1 ml-1 pl-2 border-l border-[var(--border-subtle)]">
-              {[3, 4.5, 6.5].map((w, i) => (
+              <span className="text-[11px] text-[var(--text-muted)] mr-0.5">크기</span>
+              {ERASER_SIZES.map((sz) => (
                 <button
-                  key={w}
+                  key={sz.id}
                   type="button"
-                  onClick={() => setPenWidth(w)}
-                  className={`w-6 h-6 rounded-md flex items-center justify-center transition ${
-                    penWidth === w
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  onClick={() => setEraserDiameter(sz.diameter)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition ${
+                    eraserDiameter === sz.diameter
+                      ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
                   }`}
-                  title={`굵기 ${i + 1}`}
                 >
-                  <span
-                    className="rounded-full bg-current"
-                    style={{ width: w + 2, height: w + 2 }}
-                  />
+                  {sz.label}
                 </button>
               ))}
             </div>
+          ) : (
+            <>
+              {/* Ink color dots */}
+              <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-[var(--border-subtle)]">
+                {PEN_COLORS.map((c) => {
+                  const dotBg =
+                    c.value === 'auto'
+                      ? 'linear-gradient(135deg, #f8fafc 50%, #1e293b 50%)'
+                      : c.value;
+                  const active = selectedColor === c.value && tool === 'pen';
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedColor(c.value);
+                        setTool('pen');
+                      }}
+                      className={`w-5 h-5 rounded-full transition-transform ${
+                        active
+                          ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface-2)] scale-110'
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                      style={{ background: dotBg }}
+                      title={c.label}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Pen thickness */}
+              {!compact && (
+                <div className="flex items-center gap-1 ml-1 pl-2 border-l border-[var(--border-subtle)]">
+                  {[3, 4.5, 6.5].map((w, i) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => setPenWidth(w)}
+                      className={`w-6 h-6 rounded-md flex items-center justify-center transition ${
+                        penWidth === w
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
+                      }`}
+                      title={`굵기 ${i + 1}`}
+                    >
+                      <span
+                        className="rounded-full bg-current"
+                        style={{ width: w + 2, height: w + 2 }}
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        {/* Right controls: Palm rejection, Guides, Undo, Clear */}
+        {/* Right controls: Stroke animation replay, Palm rejection, Guides, Undo, Clear */}
         <div className="flex items-center gap-1.5">
+          {strokeGuide && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!animPlaying) {
+                  setAnimNonce((n) => n + 1);
+                  setAnimPlaying(true);
+                } else {
+                  setAnimPlaying(false);
+                }
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                animPlaying
+                  ? 'border-amber-500/50 bg-amber-500/18 text-amber-400'
+                  : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--accent)]'
+              }`}
+              title="글자 위에 획순 애니메이션 재생/정지"
+            >
+              {animPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{animPlaying ? '획순 재생 중' : '획순 보기'}</span>
+            </button>
+          )}
+
           {onToggleSpenOnly && (
             <button
               type="button"
@@ -453,7 +643,6 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
             preserveAspectRatio="none"
           >
             <defs>
-              {/* 65-degree slant guide pattern: dx = dy * cot(65°) ≈ dy * 0.4663 */}
               <pattern
                 id="propisi-slant"
                 width="56"
@@ -471,7 +660,6 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
               </pattern>
             </defs>
             <rect width="100%" height="100%" fill="url(#propisi-slant)" />
-            {/* Ascender line */}
             <line
               x1="0"
               y1="24%"
@@ -481,7 +669,6 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
               strokeWidth="1"
               strokeDasharray="6 6"
             />
-            {/* X-height (lowercase top) line */}
             <line
               x1="0"
               y1="44%"
@@ -490,7 +677,6 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
               stroke="var(--guide-line)"
               strokeWidth="1.25"
             />
-            {/* Baseline */}
             <line
               x1="0"
               y1="66%"
@@ -499,7 +685,6 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
               stroke="var(--guide-base)"
               strokeWidth="1.75"
             />
-            {/* Descender line */}
             <line
               x1="0"
               y1="84%"
@@ -512,26 +697,36 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
           </svg>
         )}
 
-        {/* Ghost Tracing Text */}
-        {ghostText && ghostOpacity > 0 && (
-          <div
-            className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center"
-            style={{
-              opacity: ghostOpacity,
-              transform: 'translateY(-4%)',
-            }}
-          >
-            <span
-              className={`${ghostCursive ? 'font-cursive-ru' : 'font-cyrillic'} text-[var(--text-primary)] leading-none whitespace-nowrap`}
-              style={{ fontSize: `${ghostFontSize}px` }}
+        {/* Vector Stroke-Order Animation Guide OR Font Ghost Tracing Text */}
+        {strokeGuide ? (
+          <StrokeAnimationOverlay
+            guide={strokeGuide}
+            playing={animPlaying}
+            ghostOpacity={ghostOpacity}
+            replayNonce={animNonce}
+          />
+        ) : (
+          ghostText &&
+          ghostOpacity > 0 && (
+            <div
+              className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center"
+              style={{
+                opacity: ghostOpacity,
+                transform: 'translateY(-4%)',
+              }}
             >
-              {ghostText}
-            </span>
-          </div>
+              <span
+                className={`${ghostCursive ? 'font-cursive-ru' : 'font-cyrillic'} text-[var(--text-primary)] leading-none whitespace-nowrap`}
+                style={{ fontSize: `${ghostFontSize}px` }}
+              >
+                {ghostText}
+              </span>
+            </div>
+          )
         )}
 
         {/* Empty hint */}
-        {strokeCount === 0 && !ghostText && (
+        {strokeCount === 0 && !ghostText && !strokeGuide && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-6 text-center">
             <span className="text-sm text-[var(--text-muted)]">{placeholderHint}</span>
           </div>
@@ -540,19 +735,47 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
         {/* Actual Drawing Canvas */}
         <canvas
           ref={canvasRef}
+          onContextMenu={(e) => e.preventDefault()}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishStroke}
           onPointerCancel={finishStroke}
-          className="absolute inset-0 w-full h-full cursor-crosshair"
+          onPointerLeave={handlePointerLeave}
+          className={`absolute inset-0 w-full h-full ${
+            effectiveEraserActive ? 'cursor-none' : 'cursor-crosshair'
+          }`}
           style={{ touchAction: 'none' }}
         />
 
+        {/* Samsung Notes-style Live Eraser Area Ring Preview */}
+        <div
+          ref={eraserRingRef}
+          className="pointer-events-none absolute top-0 left-0 rounded-full flex items-center justify-center transition-opacity duration-75"
+          style={{
+            opacity: 0,
+            width: `${eraserDiameter}px`,
+            height: `${eraserDiameter}px`,
+            border: '2px solid rgba(244, 63, 94, 0.9)',
+            backgroundColor: 'rgba(244, 63, 94, 0.14)',
+            boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.35)',
+            willChange: 'transform',
+          }}
+        >
+          <span className="w-1 h-1 rounded-full bg-rose-400" />
+        </div>
+
         {/* Bottom status bar inside canvas */}
         <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between pointer-events-none text-[11px] text-[var(--text-muted)]">
-          <span>{lastPointerInfo ?? (spenOnlyMode ? '팜 리젝션 대기 중 (S펜으로 필기)' : 'S펜·터치 입력 가능')}</span>
+          <span>
+            {lastPointerInfo ??
+              (strokeGuide && animPlaying
+                ? '획순 애니메이션 재생 중 · S펜을 대면 바로 따라 쓸 수 있어요'
+                : spenOnlyMode
+                  ? '팜 리젝션 대기 중 (S펜으로 필기 · 사이드버튼 = 지우개)'
+                  : 'S펜·터치 입력 가능')}
+          </span>
 
-          {ghostText && (
+          {(ghostText || strokeGuide) && (
             <div className="flex items-center gap-2 pointer-events-auto bg-[var(--bg-surface)]/85 backdrop-blur px-2.5 py-1 rounded-full border border-[var(--border-subtle)]">
               <span>본보기</span>
               <input

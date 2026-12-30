@@ -14,6 +14,7 @@ import {
   type AlphabetStage,
   type CyrillicLetter,
 } from '../data/alphabet';
+import { LETTER_STROKE_GUIDES } from '../data/strokePaths';
 import type { AppSettings, LetterProgress } from '../db/database';
 import { db, recordActivity } from '../db/database';
 import { speakRussian } from '../lib/tts';
@@ -394,9 +395,12 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 
             <div className="flex-1 min-h-0">
               <SPenCanvas
-                ghostText={ghostText}
+                ghostText={traceTarget === 'word' ? ghostText : ''}
                 ghostCursive
                 ghostFontSize={traceTarget === 'letter' ? 148 : 96}
+                strokeGuide={
+                  traceTarget === 'letter' ? LETTER_STROKE_GUIDES[currentLetter.id] : undefined
+                }
                 spenOnlyMode={settings.spenOnlyMode}
                 onToggleSpenOnly={(v) => onUpdateSettings({ spenOnlyMode: v })}
                 showGuides={settings.showPropisiGuides}
