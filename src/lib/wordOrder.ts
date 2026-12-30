@@ -1,4 +1,5 @@
 import type { VocabRecord } from '../db/database';
+import { getCardIntervalMs } from './mastery';
 import { stripStress } from './stress';
 
 /**
@@ -31,25 +32,17 @@ export function sortVocabShortestFirst<T extends { id: string; stressed: string;
 }
 
 /**
- * Orders words by how well the student has mastered their meaning in Anki (FSRS).
- * Best-learned words (Review state, highest stability, most reps) come first for Pronunciation Anki!
+ * Orders words by Anki scheduled review interval (longest retention interval FIRST!).
+ * E.g. 3 months > 14 days > 3 days > 10 minutes > new.
  */
 export function sortVocabByBestLearned(items: VocabRecord[]): VocabRecord[] {
   return [...items].sort((a, b) => {
-    // 1) Review/learned cards before brand-new cards
-    const aLearned = a.card.reps > 0 ? 1 : 0;
-    const bLearned = b.card.reps > 0 ? 1 : 0;
-    if (aLearned !== bLearned) return bLearned - aLearned;
+    const aMs = getCardIntervalMs(a.card);
+    const bMs = getCardIntervalMs(b.card);
+    if (aMs !== bMs) return bMs - aMs;
 
-    // 2) Higher FSRS stability first (stronger meaning memory)
-    const aStab = a.card.stability ?? 0;
-    const bStab = b.card.stability ?? 0;
-    if (Math.abs(aStab - bStab) > 0.01) return bStab - aStab;
-
-    // 3) More successful reps first
     if (a.card.reps !== b.card.reps) return b.card.reps - a.card.reps;
 
-    // 4) Tie-breaker: shortest word first
     return getCyrillicLetterCount(a.stressed) - getCyrillicLetterCount(b.stressed);
   });
 }

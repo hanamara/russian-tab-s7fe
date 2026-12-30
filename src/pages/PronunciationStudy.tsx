@@ -2,11 +2,18 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  Mail,
   Mic,
   Square,
   Volume2,
 } from 'lucide-react';
-import { db, recordActivity, type AppSettings, type VocabRecord } from '../db/database';
+import {
+  db,
+  recordActivity,
+  type AppSettings,
+  type ThreadMessage,
+  type VocabRecord,
+} from '../db/database';
 import { t } from '../i18n/translations';
 import {
   playAudioDataUrl,
@@ -22,11 +29,18 @@ import {
   State,
   type Card,
 } from '../lib/fsrs';
+import {
+  formatIntervalDuration,
+  getCardIntervalMs,
+  getMasteryTierFromIntervalMs,
+} from '../lib/mastery';
 import { sortVocabByBestLearned, sortVocabShortestFirst } from '../lib/wordOrder';
+import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { RussianText } from '../components/RussianText';
 
 interface PronunciationStudyProps {
   vocab: VocabRecord[];
+  threadMessages: ThreadMessage[];
   settings: AppSettings;
   onGoToVocab: () => void;
   onTriggerSync?: () => void;
@@ -34,6 +48,7 @@ interface PronunciationStudyProps {
 
 export const PronunciationStudy: React.FC<PronunciationStudyProps> = ({
   vocab,
+  threadMessages,
   settings,
   onGoToVocab,
   onTriggerSync,
@@ -42,6 +57,7 @@ export const PronunciationStudy: React.FC<PronunciationStudyProps> = ({
   const [revealed, setRevealed] = useState(false);
   const [allowStarterPreview, setAllowStarterPreview] = useState(false);
   const [sessionTick, setSessionTick] = useState(0);
+  const [threadOpen, setThreadOpen] = useState(false);
 
   // Voice recording & similarity state
   const recorderRef = useRef<ActiveRecorder | null>(null);
@@ -226,13 +242,21 @@ export const PronunciationStudy: React.FC<PronunciationStudyProps> = ({
         /* Pure Pronunciation Anki Card: Korean Front -> Speak -> Russian + Native Audio Back -> 4 Anki Buttons */
         <div className="flex-1 min-h-0 flex flex-col justify-between surface rounded-3xl p-6 lg:p-10 overflow-y-auto">
           {/* Card Header */}
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-1 rounded-full surface-2 text-[var(--text-secondary)] font-semibold">
-                {lang === 'ru'
-                  ? `Повторений значения: ${currentWord.card.reps}`
-                  : `뜻 암기 ${currentWord.card.reps}회`}
-              </span>
+          <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              {(() => {
+                const meaningIv = getCardIntervalMs(currentWord.card);
+                const tier = getMasteryTierFromIntervalMs(meaningIv);
+                return (
+                  <span
+                    className="px-2.5 py-1 rounded-full font-bold"
+                    style={{ backgroundColor: tier.bg, color: tier.color }}
+                  >
+                    {lang === 'ru' ? 'Память значения' : '뜻 기억 기간'}:{' '}
+                    {formatIntervalDuration(meaningIv, lang)}
+                  </span>
+                );
+              })()}
               {currentWord.teacherAudio && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 font-bold">
                   <Mic className="w-3.5 h-3.5" />
@@ -240,9 +264,22 @@ export const PronunciationStudy: React.FC<PronunciationStudyProps> = ({
                 </span>
               )}
             </div>
-            <span className="text-[var(--text-muted)] font-semibold">
-              {lang === 'ru' ? 'Скажите по-русски' : '한국어 → 러시아어 발음'}
-            </span>
+            <button
+              type="button"
+              onClick={() => setThreadOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-bold"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'ru' ? 'Письмо' : '질문·편지'}
+                {(() => {
+                  const cnt = threadMessages.filter(
+                    (m) => m.targetType === 'word' && m.targetId === currentWord.id
+                  ).length;
+                  return cnt > 0 ? ` (${cnt})` : '';
+                })()}
+              </span>
+            </button>
           </div>
 
           {/* Center Face */}
@@ -425,6 +462,20 @@ export const PronunciationStudy: React.FC<PronunciationStudyProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {currentWord && (
+        <LetterThreadPanel
+          open={threadOpen}
+          onClose={() => setThreadOpen(false)}
+          targetType="word"
+          targetId={currentWord.id}
+          targetLabel={`${currentWord.stressed} (${currentWord.meaning})`}
+          authorRole="student"
+          uiLang={lang}
+          messages={threadMessages}
+          onMessageSaved={() => onTriggerSync?.()}
+        />
       )}
     </div>
   );

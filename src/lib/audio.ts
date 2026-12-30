@@ -197,6 +197,69 @@ export function startRussianSpeechCheck(
   };
 }
 
+/**
+ * Multi-language live speech-to-text transcription for voice letters & comments.
+ * Supports Korean ('ko-KR'), Russian ('ru-RU'), and English ('en-US').
+ */
+export function startVoiceTranscription(
+  speechLang: 'ko-KR' | 'ru-RU' | 'en-US',
+  onTranscriptUpdate: (fullText: string) => void
+): { stop: () => void; supported: boolean } {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => ContinuousSpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => ContinuousSpeechRecognitionLike;
+  };
+  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+  if (!Ctor) {
+    return { stop: () => {}, supported: false };
+  }
+
+  const recognition = new Ctor();
+  recognition.lang = speechLang;
+  recognition.continuous = true;
+  recognition.interimResults = true;
+
+  let finalized = '';
+
+  recognition.onresult = (event: ContinuousSpeechEventLike) => {
+    let interim = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const res = event.results[i];
+      const text = res[0]?.transcript ?? '';
+      if (res.isFinal) {
+        finalized += (finalized ? ' ' : '') + text.trim();
+      } else {
+        interim += text;
+      }
+    }
+    const combined = `${finalized}${interim ? (finalized ? ' ' : '') + interim.trim() : ''}`.trim();
+    if (combined) {
+      onTranscriptUpdate(combined);
+    }
+  };
+
+  recognition.onerror = () => {
+    // Keep audio recording intact even if speech recognition fails or is offline
+  };
+
+  try {
+    recognition.start();
+  } catch {
+    // ignore
+  }
+
+  return {
+    supported: true,
+    stop: () => {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
@@ -207,6 +270,21 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
+interface ContinuousSpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((e: ContinuousSpeechEventLike) => void) | null;
+  onerror: ((e: unknown) => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
 interface SpeechRecognitionEventLike {
   results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface ContinuousSpeechEventLike {
+  resultIndex: number;
+  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
 }

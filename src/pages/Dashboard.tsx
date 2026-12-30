@@ -16,6 +16,8 @@ import type { AppSettings, DailyActivity, LetterProgress, VocabRecord } from '..
 import { t } from '../i18n/translations';
 import { playRussianWordOrTeacherAudio } from '../lib/audio';
 import { isCardDue, State } from '../lib/fsrs';
+import { getCardIntervalMs } from '../lib/mastery';
+import { AnkiMasteryBar } from '../components/AnkiMasteryBar';
 import { RussianText } from '../components/RussianText';
 import type { NavTab } from '../components/Layout';
 
@@ -169,6 +171,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Anki Review-Interval Mastery Progress (Student Progress View!) */}
+      <AnkiMasteryBar
+        intervalsMs={vocab.map((v) => getCardIntervalMs(v.card))}
+        lang={lang}
+      />
 
       {/* 3 Primary Action Modules */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

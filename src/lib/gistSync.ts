@@ -8,11 +8,13 @@ import {
   type LetterProgress,
   type MasteryStep,
   type SyncConfig,
+  type ThreadMessage,
   type VocabRecord,
 } from '../db/database';
 import { CYRILLIC_ALPHABET } from '../data/alphabet';
 import type { Gender, PartOfSpeech } from '../data/vocabulary';
 import { createNewFsrsCard } from './fsrs';
+import { getCardIntervalMs } from './mastery';
 
 const GITHUB_API = 'https://api.github.com/gists';
 
@@ -27,8 +29,10 @@ export interface SyncedVocabSummary {
   reps: number;
   lapses: number;
   stability?: number;
+  intervalMs?: number;
   due: string;
   pronunciationReps?: number;
+  pronunciationIntervalMs?: number;
   pronunciationScore?: number;
   studentAudio?: string;
 }
@@ -84,10 +88,16 @@ export interface TeacherPackPayload {
   >;
 }
 
+export interface ConversationsPayload {
+  updatedAt: string;
+  messages: ThreadMessage[];
+}
+
 export interface FullGistState {
   studentProgress: StudentProgressPayload;
   handwriting: HandwritingPayload;
   teacherPack: TeacherPackPayload;
+  conversations: ConversationsPayload;
 }
 
 const EMPTY_STUDENT_PROGRESS: StudentProgressPayload = {
@@ -110,6 +120,11 @@ const EMPTY_TEACHER_PACK: TeacherPackPayload = {
   letterAudio: {},
   letterSpecimens: {},
   handwritingReviews: {},
+};
+
+const EMPTY_CONVERSATIONS: ConversationsPayload = {
+  updatedAt: '',
+  messages: [],
 };
 
 function authHeaders(token: string): HeadersInit {
@@ -161,6 +176,9 @@ export async function createNewSyncGist(token: string): Promise<string> {
         'teacher_pack.json': {
           content: JSON.stringify({ ...EMPTY_TEACHER_PACK, updatedAt: now }, null, 2),
         },
+        'conversations.json': {
+          content: JSON.stringify({ ...EMPTY_CONVERSATIONS, updatedAt: now }, null, 2),
+        },
       },
     }),
   });
@@ -191,13 +209,14 @@ export async function fetchFullGistState(config: SyncConfig): Promise<FullGistSt
     files: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
   };
 
-  const [studentProgress, handwriting, teacherPack] = await Promise.all([
+  const [studentProgress, handwriting, teacherPack, conversations] = await Promise.all([
     parseGistFile(gist.files, 'student_progress.json', EMPTY_STUDENT_PROGRESS),
     parseGistFile(gist.files, 'handwriting_submissions.json', EMPTY_HANDWRITING),
     parseGistFile(gist.files, 'teacher_pack.json', EMPTY_TEACHER_PACK),
+    parseGistFile(gist.files, 'conversations.json', EMPTY_CONVERSATIONS),
   ]);
 
-  return { studentProgress, handwriting, teacherPack };
+  return { studentProgress, handwriting, teacherPack, conversations };
 }
 
 /**
@@ -392,7 +411,37 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
     }
   }
 
-  // 2. Push Student Progress + Handwriting Submissions
+  // 1f. Union-merge Conversations (Letter-style threaded comments & voice messages)
+  const localMessages = await db.threadMessages.toArray();
+  const mergedMap = new Map<string, ThreadMessage>();
+  for (const m of localMessages) mergedMap.set(m.id, m);
+
+  for (const rm of remote.conversations.messages ?? []) {
+    if (!mergedMap.has(rm.id)) {
+      mergedMap.set(rm.id, rm);
+      await db.threadMessages.put(rm);
+      if (rm.author === 'teacher') {
+        const previewText = rm.translations?.ko || rm.text || '🎙 음성 편지';
+        await addNotifIfNew({
+          id: `msg-${rm.id}`,
+          type: 'feedback',
+          titleKo: `선생님 편지 도착 (${rm.targetLabel || rm.targetId})`,
+          titleRu: `Письмо от учителя (${rm.targetLabel || rm.targetId})`,
+          body: previewText,
+          targetTab: rm.targetType === 'letter' ? 'alphabet' : 'vocab',
+          targetId: rm.targetId,
+          createdAt: rm.createdAt,
+          read: false,
+        });
+      }
+    }
+  }
+
+  const mergedMessages = Array.from(mergedMap.values()).sort((a, b) =>
+    a.createdAt.localeCompare(b.createdAt)
+  );
+
+  // 2. Push Student Progress + Handwriting Submissions + Merged Conversations
   const [vocab, letterProgress, dailyActivity, grammarSummary, submissions] = await Promise.all([
     db.vocab.toArray(),
     db.letterProgress.toArray(),
@@ -418,8 +467,10 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
       reps: v.card.reps,
       lapses: v.card.lapses,
       stability: v.card.stability,
+      intervalMs: getCardIntervalMs(v.card),
       due: v.card.due instanceof Date ? v.card.due.toISOString() : String(v.card.due),
       pronunciationReps: v.pronunciationCard?.reps ?? 0,
+      pronunciationIntervalMs: getCardIntervalMs(v.pronunciationCard),
       pronunciationScore: v.pronunciationScore,
       studentAudio: v.studentAudio,
     })),
@@ -437,6 +488,9 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
       files: {
         'student_progress.json': { content: JSON.stringify(progressPayload) },
         'handwriting_submissions.json': { content: JSON.stringify(handwritingPayload) },
+        'conversations.json': {
+          content: JSON.stringify({ updatedAt: syncedAt, messages: mergedMessages }),
+        },
       },
     }),
   });
@@ -486,6 +540,40 @@ export async function pushTeacherPackToGist(
     });
   }
   return updatedAt;
+}
+
+/**
+ * Union-merges and pushes conversation thread messages to `conversations.json` without touching student progress.
+ */
+export async function syncConversationsToGist(
+  config: SyncConfig,
+  newOrLocalMessages: ThreadMessage[]
+): Promise<ThreadMessage[]> {
+  const remote = await fetchFullGistState(config);
+  const map = new Map<string, ThreadMessage>();
+  for (const rm of remote.conversations.messages ?? []) map.set(rm.id, rm);
+  for (const lm of newOrLocalMessages) map.set(lm.id, lm);
+
+  const merged = Array.from(map.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const updatedAt = new Date().toISOString();
+
+  const res = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    method: 'PATCH',
+    headers: authHeaders(config.token),
+    body: JSON.stringify({
+      files: {
+        'conversations.json': {
+          content: JSON.stringify({ updatedAt, messages: merged }),
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`편지 동기화 실패 (${res.status})`);
+  }
+
+  return merged;
 }
 
 /**

@@ -121,6 +121,7 @@ export function App() {
   const handwritingSubmissions = useLiveQuery(() => db.handwritingSubmissions.toArray(), []) ?? [];
   const teacherLetterAudios = useLiveQuery(() => db.teacherLetterAudio.toArray(), []) ?? [];
   const teacherLetterSpecimens = useLiveQuery(() => db.teacherLetterSpecimens.toArray(), []) ?? [];
+  const threadMessages = useLiveQuery(() => db.threadMessages.toArray(), []) ?? [];
   const notifications = useLiveQuery(() => db.notifications.toArray(), []) ?? [];
 
   useEffect(() => {
@@ -276,6 +277,7 @@ export function App() {
             teacherLetterAudios={teacherLetterAudios}
             teacherLetterSpecimens={teacherLetterSpecimens}
             handwritingSubmissions={handwritingSubmissions}
+            threadMessages={threadMessages}
             settings={settings}
             onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
             onTriggerSync={scheduleStudentSync}
@@ -284,6 +286,7 @@ export function App() {
         {activeTab === 'vocab' && (
           <VocabStudy
             vocab={vocab}
+            threadMessages={threadMessages}
             settings={settings}
             onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
             onTriggerSync={scheduleStudentSync}
@@ -292,6 +295,7 @@ export function App() {
         {activeTab === 'pronunciation' && (
           <PronunciationStudy
             vocab={vocab}
+            threadMessages={threadMessages}
             settings={settings}
             onGoToVocab={() => setActiveTab('vocab')}
             onTriggerSync={scheduleStudentSync}

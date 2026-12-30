@@ -3,6 +3,7 @@ import type { Card } from 'ts-fsrs';
 import { INITIAL_VOCAB, type VocabItem } from '../data/vocabulary';
 import { createNewFsrsCard } from '../lib/fsrs';
 import type { AppLanguage } from '../i18n/translations';
+import type { MessageLang, TriTranslation } from '../lib/translate';
 
 export type ThemeMode = 'dark' | 'sepia' | 'light';
 export type UserRole = 'unset' | 'student' | 'teacher';
@@ -63,6 +64,20 @@ export interface TeacherLetterSpecimen {
   imageDataUrl: string;
   comment?: string;
   updatedAt: string;
+}
+
+export interface ThreadMessage {
+  id: string;
+  targetType: 'letter' | 'word';
+  targetId: string;
+  targetLabel?: string; // e.g. "А а" or "приве́т" for inbox readability
+  parentId?: string; // Reply to another message ("코멘트의 코멘트")
+  author: 'student' | 'teacher';
+  text: string;
+  audioDataUrl?: string;
+  detectedLang: MessageLang;
+  translations?: TriTranslation;
+  createdAt: string;
 }
 
 export interface AppNotification {
@@ -136,6 +151,7 @@ class RussianStudyDB extends Dexie {
   handwritingSubmissions!: EntityTable<HandwritingSubmission, 'id'>;
   teacherLetterAudio!: EntityTable<TeacherLetterAudio, 'letterId'>;
   teacherLetterSpecimens!: EntityTable<TeacherLetterSpecimen, 'letterId'>;
+  threadMessages!: EntityTable<ThreadMessage, 'id'>;
   notifications!: EntityTable<AppNotification, 'id'>;
   grammarSummary!: EntityTable<GrammarSummary, 'id'>;
 
@@ -167,6 +183,19 @@ class RussianStudyDB extends Dexie {
       handwritingSubmissions: 'id, letterId, createdAt',
       teacherLetterAudio: 'letterId',
       teacherLetterSpecimens: 'letterId',
+      notifications: 'id, createdAt, read',
+      grammarSummary: 'id',
+    });
+
+    this.version(4).stores({
+      vocab: 'id, deckId, isCustom, addedBy, masteryStep',
+      letterProgress: 'letterId, mastered',
+      dailyActivity: 'date',
+      settings: 'id',
+      handwritingSubmissions: 'id, letterId, createdAt',
+      teacherLetterAudio: 'letterId',
+      teacherLetterSpecimens: 'letterId',
+      threadMessages: 'id, targetType, targetId, parentId, createdAt',
       notifications: 'id, createdAt, read',
       grammarSummary: 'id',
     });
@@ -314,6 +343,8 @@ export async function exportBackupJson(): Promise<string> {
     settings,
     handwritingSubmissions,
     teacherLetterAudio,
+    teacherLetterSpecimens,
+    threadMessages,
     notifications,
     grammarSummary,
   ] = await Promise.all([
@@ -323,13 +354,15 @@ export async function exportBackupJson(): Promise<string> {
     db.settings.toArray(),
     db.handwritingSubmissions.toArray(),
     db.teacherLetterAudio.toArray(),
+    db.teacherLetterSpecimens.toArray(),
+    db.threadMessages.toArray(),
     db.notifications.toArray(),
     db.grammarSummary.toArray(),
   ]);
 
   return JSON.stringify(
     {
-      schemaVersion: 2,
+      schemaVersion: 4,
       exportedAt: new Date().toISOString(),
       appVersion: __APP_VERSION__,
       vocab,
@@ -338,6 +371,8 @@ export async function exportBackupJson(): Promise<string> {
       settings,
       handwritingSubmissions,
       teacherLetterAudio,
+      teacherLetterSpecimens,
+      threadMessages,
       notifications,
       grammarSummary,
     },
@@ -354,6 +389,8 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
     settings?: AppSettings[];
     handwritingSubmissions?: HandwritingSubmission[];
     teacherLetterAudio?: TeacherLetterAudio[];
+    teacherLetterSpecimens?: TeacherLetterSpecimen[];
+    threadMessages?: ThreadMessage[];
     notifications?: AppNotification[];
     grammarSummary?: GrammarSummary[];
   };
@@ -369,6 +406,15 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       due: new Date(item.card.due),
       last_review: item.card.last_review ? new Date(item.card.last_review) : undefined,
     },
+    pronunciationCard: item.pronunciationCard
+      ? {
+          ...item.pronunciationCard,
+          due: new Date(item.pronunciationCard.due),
+          last_review: item.pronunciationCard.last_review
+            ? new Date(item.pronunciationCard.last_review)
+            : undefined,
+        }
+      : undefined,
   }));
 
   await db.transaction(
@@ -380,6 +426,8 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       db.settings,
       db.handwritingSubmissions,
       db.teacherLetterAudio,
+      db.teacherLetterSpecimens,
+      db.threadMessages,
       db.notifications,
       db.grammarSummary,
     ],
@@ -402,6 +450,14 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       if (Array.isArray(parsed.teacherLetterAudio)) {
         await db.teacherLetterAudio.clear();
         await db.teacherLetterAudio.bulkPut(parsed.teacherLetterAudio);
+      }
+      if (Array.isArray(parsed.teacherLetterSpecimens)) {
+        await db.teacherLetterSpecimens.clear();
+        await db.teacherLetterSpecimens.bulkPut(parsed.teacherLetterSpecimens);
+      }
+      if (Array.isArray(parsed.threadMessages)) {
+        await db.threadMessages.clear();
+        await db.threadMessages.bulkPut(parsed.threadMessages);
       }
       if (Array.isArray(parsed.notifications)) {
         await db.notifications.clear();

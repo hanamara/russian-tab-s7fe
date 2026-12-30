@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   HelpCircle,
+  Mail,
   MessageSquare,
   Mic,
   PenTool,
@@ -24,12 +25,14 @@ import type {
   LetterProgress,
   TeacherLetterAudio,
   TeacherLetterSpecimen,
+  ThreadMessage,
 } from '../db/database';
 import { db, recordActivity } from '../db/database';
 import { t } from '../i18n/translations';
 import { playAudioDataUrl } from '../lib/audio';
 import { speakRussian } from '../lib/tts';
 import { stripStress } from '../lib/stress';
+import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { RussianText } from '../components/RussianText';
 import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
 
@@ -38,6 +41,7 @@ interface AlphabetLabProps {
   teacherLetterAudios: TeacherLetterAudio[];
   teacherLetterSpecimens: TeacherLetterSpecimen[];
   handwritingSubmissions: HandwritingSubmission[];
+  threadMessages: ThreadMessage[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onTriggerSync?: () => void;
@@ -48,6 +52,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
   teacherLetterAudios,
   teacherLetterSpecimens,
   handwritingSubmissions,
+  threadMessages,
   settings,
   onUpdateSettings,
   onTriggerSync,
@@ -61,6 +66,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
   const [traceTarget, setTraceTarget] = useState<'letter' | 'word'>('letter');
   const [currentStrokeCount, setCurrentStrokeCount] = useState(0);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [letterThreadOpen, setLetterThreadOpen] = useState(false);
 
   // Quiz state
   const [quizKind, setQuizKind] = useState<'cursive-to-print' | 'sound-to-letter'>('cursive-to-print');
@@ -108,6 +114,14 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
         .filter((s) => s.letterId === currentLetter.id)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0],
     [handwritingSubmissions, currentLetter.id]
+  );
+
+  const currentLetterMsgCount = useMemo(
+    () =>
+      threadMessages.filter(
+        (m) => m.targetType === 'letter' && m.targetId === currentLetter.id
+      ).length,
+    [threadMessages, currentLetter.id]
   );
 
   const selectStage = (stage: AlphabetStage | 'all') => {
@@ -443,25 +457,33 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                 )}
               </div>
 
-              {/* Simple Prev / Next Navigation Only */}
+              {/* Simple Prev / Letter Thread / Next Navigation */}
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
                 <button
                   type="button"
                   onClick={() => stepLetter(-1)}
-                  className="flex items-center gap-1 px-3.5 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
+                  className="flex items-center gap-1 px-3 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
                 >
                   <ChevronLeft className="w-4 h-4" />
-                  {lang === 'ru' ? 'Назад' : '이전 글자'}
+                  {lang === 'ru' ? 'Назад' : '이전'}
                 </button>
-                <span className="text-xs text-[var(--text-muted)]">
-                  {currentIdx + 1} / {visibleLetters.length}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setLetterThreadOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-bold hover:opacity-90"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'ru' ? 'Письма' : '질문·편지'}
+                    {currentLetterMsgCount > 0 ? ` (${currentLetterMsgCount})` : ''}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => stepLetter(1)}
-                  className="flex items-center gap-1 px-3.5 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
+                  className="flex items-center gap-1 px-3 py-2 rounded-xl surface-2 text-xs font-semibold hover:border-[var(--accent)]"
                 >
-                  {lang === 'ru' ? 'Далее' : '다음 글자'}
+                  {lang === 'ru' ? 'Далее' : '다음'}
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
@@ -659,6 +681,18 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
           </div>
         </div>
       )}
+
+      <LetterThreadPanel
+        open={letterThreadOpen}
+        onClose={() => setLetterThreadOpen(false)}
+        targetType="letter"
+        targetId={currentLetter.id}
+        targetLabel={`${currentLetter.upper} ${currentLetter.lower}`}
+        authorRole="student"
+        uiLang={lang}
+        messages={threadMessages}
+        onMessageSaved={() => onTriggerSync?.()}
+      />
     </div>
   );
 };

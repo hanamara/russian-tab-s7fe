@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCircle2,
   List,
+  Mail,
   Mic,
   Plus,
   Search,
@@ -16,6 +17,7 @@ import {
   getTodayKey,
   recordActivity,
   type AppSettings,
+  type ThreadMessage,
   type VocabRecord,
 } from '../db/database';
 import { t } from '../i18n/translations';
@@ -27,12 +29,20 @@ import {
   State,
   type Card,
 } from '../lib/fsrs';
+import {
+  formatIntervalDuration,
+  getCardIntervalMs,
+  getMasteryTierFromIntervalMs,
+} from '../lib/mastery';
 import { stripStress } from '../lib/stress';
 import { getCyrillicLetterCount, sortVocabShortestFirst } from '../lib/wordOrder';
+import { AnkiMasteryBar } from '../components/AnkiMasteryBar';
+import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { GenderBadge, RussianText } from '../components/RussianText';
 
 interface VocabStudyProps {
   vocab: VocabRecord[];
+  threadMessages: ThreadMessage[];
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onTriggerSync?: () => void;
@@ -40,6 +50,7 @@ interface VocabStudyProps {
 
 export const VocabStudy: React.FC<VocabStudyProps> = ({
   vocab,
+  threadMessages,
   settings,
   onUpdateSettings,
   onTriggerSync,
@@ -48,6 +59,7 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
   const [viewMode, setViewMode] = useState<'anki' | 'browse'>('anki');
   const [revealed, setRevealed] = useState(false);
   const [sessionTick, setSessionTick] = useState(0);
+  const [threadTarget, setThreadTarget] = useState<{ id: string; label: string } | null>(null);
 
   // Browse & Custom Word Form
   const [searchQuery, setSearchQuery] = useState('');
@@ -183,6 +195,17 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
   };
 
   const letterLen = currentCard ? getCyrillicLetterCount(currentCard.stressed) : 0;
+  const currentIntervalMs = currentCard ? getCardIntervalMs(currentCard.card) : 0;
+  const currentTier = getMasteryTierFromIntervalMs(currentIntervalMs);
+  const msgCountByWord = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of threadMessages) {
+      if (m.targetType === 'word') {
+        map.set(m.targetId, (map.get(m.targetId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [threadMessages]);
 
   return (
     <div className="h-full flex flex-col p-4 lg:p-6 gap-4 overflow-hidden max-w-4xl mx-auto w-full">
@@ -257,27 +280,35 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                 )}
               </div>
 
-              <span
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                  currentCard.card.state === State.New
-                    ? 'bg-blue-500/15 text-blue-400'
-                    : currentCard.card.state === State.Review
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : 'bg-rose-500/15 text-rose-400'
-                }`}
-              >
-                {currentCard.card.state === State.New
-                  ? lang === 'ru'
-                    ? 'Новое слово'
-                    : '새 단어'
-                  : currentCard.card.state === State.Review
-                    ? lang === 'ru'
-                      ? 'Повторение'
-                      : '복습 카드'
-                    : lang === 'ru'
-                      ? 'Изучаю'
-                      : '재학습'}
-              </span>
+              <div className="flex items-center gap-2">
+                {currentIntervalMs > 0 && (
+                  <span
+                    className="px-2.5 py-1 rounded-full text-[11px] font-bold"
+                    style={{ backgroundColor: currentTier.bg, color: currentTier.color }}
+                  >
+                    {lang === 'ru' ? 'Интервал' : '기억 기간'}:{' '}
+                    {formatIntervalDuration(currentIntervalMs, lang)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setThreadTarget({
+                      id: currentCard.id,
+                      label: `${currentCard.stressed} (${currentCard.meaning})`,
+                    })
+                  }
+                  className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-bold hover:opacity-90"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'ru' ? 'Письмо' : '질문·편지'}
+                    {(msgCountByWord.get(currentCard.id) ?? 0) > 0
+                      ? ` (${msgCountByWord.get(currentCard.id)})`
+                      : ''}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {/* Center Card Face */}
@@ -440,8 +471,15 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
           </div>
         )
       ) : (
-        /* Browse All Words (Sorted Shortest → Longest) + Add Word */
+        /* Browse All Words (Sorted Shortest → Longest) + Interval Progress Bar + Add Word */
         <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+          <div className="shrink-0">
+            <AnkiMasteryBar
+              intervalsMs={vocab.map((v) => getCardIntervalMs(v.card))}
+              lang={lang}
+              compact
+            />
+          </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -502,6 +540,9 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
             {filteredBrowseList.map((item) => {
               const len = getCyrillicLetterCount(item.stressed);
               const deckTitle = VOCAB_DECKS.find((d) => d.id === item.deckId)?.title;
+              const ivMs = getCardIntervalMs(item.card);
+              const ivTier = getMasteryTierFromIntervalMs(ivMs);
+              const wMsgs = msgCountByWord.get(item.id) ?? 0;
               return (
                 <div
                   key={item.id}
@@ -517,9 +558,12 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                       <span className="text-[10px] px-1.5 py-0.5 rounded surface-2 text-[var(--text-muted)]">
                         {len}자
                       </span>
-                      {item.card.reps > 0 && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">
-                          학습 {item.card.reps}회
+                      {ivMs > 0 && (
+                        <span
+                          className="text-[10px] px-2 py-0.5 rounded-full font-bold"
+                          style={{ backgroundColor: ivTier.bg, color: ivTier.color }}
+                        >
+                          {formatIntervalDuration(ivMs, lang)}
                         </span>
                       )}
                     </div>
@@ -528,6 +572,26 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setThreadTarget({
+                          id: item.id,
+                          label: `${item.stressed} (${item.meaning})`,
+                        })
+                      }
+                      className={`p-2 rounded-lg surface-2 relative ${
+                        wMsgs > 0 ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
+                      }`}
+                      title="질문·편지 대화"
+                    >
+                      <Mail className="w-4 h-4" />
+                      {wMsgs > 0 && (
+                        <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] rounded-full bg-[var(--accent)] text-white text-[9px] font-bold flex items-center justify-center">
+                          {wMsgs}
+                        </span>
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -563,6 +627,18 @@ export const VocabStudy: React.FC<VocabStudyProps> = ({
           </div>
         </div>
       )}
+
+      <LetterThreadPanel
+        open={threadTarget !== null}
+        onClose={() => setThreadTarget(null)}
+        targetType="word"
+        targetId={threadTarget?.id ?? ''}
+        targetLabel={threadTarget?.label ?? ''}
+        authorRole="student"
+        uiLang={lang}
+        messages={threadMessages}
+        onMessageSaved={() => onTriggerSync?.()}
+      />
     </div>
   );
 };

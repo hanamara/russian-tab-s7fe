@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Languages,
   Link2,
+  Mail,
   MessageSquare,
   Mic,
   PenTool,
@@ -28,6 +29,7 @@ import {
   type HandwritingSubmission,
   type LetterProgress,
   type SyncConfig,
+  type ThreadMessage,
 } from '../db/database';
 import { t } from '../i18n/translations';
 import { playAudioDataUrl, startVoiceRecording, type ActiveRecorder } from '../lib/audio';
@@ -36,13 +38,21 @@ import {
   decodeTeacherInvite,
   fetchFullGistState,
   pushTeacherPackToGist,
+  syncConversationsToGist,
   type FullGistState,
   type SyncedVocabSummary,
   type TeacherCustomWord,
   type TeacherPackPayload,
 } from '../lib/gistSync';
+import {
+  formatIntervalDuration,
+  getCardIntervalMs,
+  getMasteryTierFromIntervalMs,
+} from '../lib/mastery';
 import { speakRussian } from '../lib/tts';
 import { sortVocabShortestFirst } from '../lib/wordOrder';
+import { AnkiMasteryBar } from '../components/AnkiMasteryBar';
+import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
 
 interface TeacherDashboardProps {
@@ -50,7 +60,7 @@ interface TeacherDashboardProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
 }
 
-type TeacherTab = 'overview' | 'handwriting' | 'pronunciation' | 'sync';
+type TeacherTab = 'overview' | 'pronunciation' | 'handwriting' | 'letters' | 'sync';
 
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   settings,
@@ -93,6 +103,14 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   });
   const [newWordAudio, setNewWordAudio] = useState<string | undefined>(undefined);
 
+  // Active Letter Thread drawer / inbox selection
+  const [activeThread, setActiveThread] = useState<{
+    targetType: 'letter' | 'word';
+    targetId: string;
+    targetLabel: string;
+  } | null>(null);
+  const [selectedInboxKey, setSelectedInboxKey] = useState<string | null>(null);
+
   const loadLocalFallback = async (): Promise<FullGistState> => {
     const [
       vocab,
@@ -102,6 +120,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       submissions,
       letterAudios,
       letterSpecimens,
+      threadMsgs,
     ] = await Promise.all([
       db.vocab.toArray(),
       db.letterProgress.toArray(),
@@ -110,6 +129,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       db.handwritingSubmissions.orderBy('createdAt').reverse().toArray(),
       db.teacherLetterAudio.toArray(),
       db.teacherLetterSpecimens.toArray(),
+      db.threadMessages.toArray(),
     ]);
 
     const letterAudioMap: Record<string, { audioDataUrl: string; updatedAt: string }> = {};
@@ -183,8 +203,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           reps: v.card.reps,
           lapses: v.card.lapses,
           stability: v.card.stability,
+          intervalMs: getCardIntervalMs(v.card),
           due: v.card.due instanceof Date ? v.card.due.toISOString() : String(v.card.due),
           pronunciationReps: v.pronunciationCard?.reps ?? 0,
+          pronunciationIntervalMs: getCardIntervalMs(v.pronunciationCard),
           pronunciationScore: v.pronunciationScore,
           studentAudio: v.studentAudio,
         })),
@@ -206,6 +228,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         letterAudio: letterAudioMap,
         letterSpecimens: letterSpecimenMap,
         handwritingReviews,
+      },
+      conversations: {
+        updatedAt: new Date().toISOString(),
+        messages: threadMsgs,
       },
     };
   };
@@ -518,11 +544,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const pct = (ok: number, tot: number) => (tot > 0 ? Math.round((ok / tot) * 100) : 0);
 
   // Prioritized words for Russian-first Teacher Audio Card:
-  // Student's currently learned words FIRST (best learned first), then next shortest words!
+  // Strictly longest Anki review interval FIRST (e.g. 3 months > 14 days > 3 days > 10 min)!
   const teacherAudioQueue = useMemo(() => {
     const learned = [...vocabProgress]
-      .filter((v) => v.reps > 0)
-      .sort((a, b) => (b.stability ?? 0) - (a.stability ?? 0) || b.reps - a.reps);
+      .filter((v) => (v.intervalMs ?? 0) > 0 || v.reps > 0)
+      .sort((a, b) => (b.intervalMs ?? 0) - (a.intervalMs ?? 0) || b.reps - a.reps);
 
     const learnedIds = new Set(learned.map((l) => l.id));
     const shortestBuiltins = sortVocabShortestFirst(INITIAL_VOCAB)
@@ -533,6 +559,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         stressed: w.stressed,
         meaning: w.meaning,
         reps: 0,
+        intervalMs: 0,
       }));
 
     const teacherAdded = (gistState?.teacherPack.customWords ?? [])
@@ -542,19 +569,104 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         stressed: cw.stressed,
         meaning: cw.meaning,
         reps: 0,
+        intervalMs: 0,
       }));
 
     return [
-      ...teacherAdded,
       ...learned.map((l) => ({
         id: l.id,
         stressed: l.stressed,
         meaning: l.meaning,
         reps: l.reps,
+        intervalMs: l.intervalMs ?? 0,
       })),
+      ...teacherAdded,
       ...shortestBuiltins,
     ];
   }, [vocabProgress, gistState?.teacherPack.customWords]);
+
+  const allConversations: ThreadMessage[] = gistState?.conversations.messages ?? [];
+
+  const inboxThreads = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        targetType: 'letter' | 'word';
+        targetId: string;
+        targetLabel: string;
+        count: number;
+        lastAt: string;
+        lastPreview: string;
+      }
+    >();
+    for (const m of allConversations) {
+      const key = `${m.targetType}:${m.targetId}`;
+      const existing = map.get(key);
+      const preview =
+        (lang === 'ru' ? m.translations?.ru : m.translations?.ko) ||
+        m.text ||
+        '🎙 음성 편지';
+      if (!existing) {
+        map.set(key, {
+          key,
+          targetType: m.targetType,
+          targetId: m.targetId,
+          targetLabel: m.targetLabel || m.targetId,
+          count: 1,
+          lastAt: m.createdAt,
+          lastPreview: preview,
+        });
+      } else {
+        existing.count += 1;
+        if (m.createdAt > existing.lastAt) {
+          existing.lastAt = m.createdAt;
+          existing.lastPreview = preview;
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+  }, [allConversations, lang]);
+
+  const handleTeacherMessageSaved = async (saved: ThreadMessage) => {
+    setGistState((prev) => {
+      if (!prev) return prev;
+      const exists = prev.conversations.messages.some((m) => m.id === saved.id);
+      const nextMsgs = exists
+        ? prev.conversations.messages.map((m) => (m.id === saved.id ? saved : m))
+        : [...prev.conversations.messages, saved];
+      return {
+        ...prev,
+        conversations: {
+          updatedAt: new Date().toISOString(),
+          messages: nextMsgs,
+        },
+      };
+    });
+
+    if (settings.syncConfig?.gistId && settings.syncConfig?.token) {
+      try {
+        const merged = await syncConversationsToGist(settings.syncConfig, [saved]);
+        setGistState((prev) =>
+          prev
+            ? {
+                ...prev,
+                conversations: { updatedAt: new Date().toISOString(), messages: merged },
+              }
+            : prev
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '편지 동기화 오류');
+      }
+    }
+  };
+
+  const topMasteredByInterval = useMemo(() => {
+    return [...vocabProgress]
+      .filter((v) => (v.intervalMs ?? 0) > 0)
+      .sort((a, b) => (b.intervalMs ?? 0) - (a.intervalMs ?? 0))
+      .slice(0, 12);
+  }, [vocabProgress]);
 
   const currentAudioWord =
     teacherAudioQueue[audioCardIdx % Math.max(1, teacherAudioQueue.length)] ?? null;
@@ -653,6 +765,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               label: `${lang === 'ru' ? 'Прописи' : '필기체 본보기·첨삭'} (${submissions.length})`,
               icon: PenTool,
             },
+            {
+              id: 'letters',
+              label: `${lang === 'ru' ? 'Письма' : '편지함'} (${allConversations.length})`,
+              icon: Mail,
+            },
             { id: 'sync', label: t(lang, 'tNavSettings'), icon: Link2 },
           ] as const
         ).map((tab) => {
@@ -726,6 +843,46 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <div className="text-2xl font-bold text-rose-400 mt-1">{submissions.length}</div>
               </div>
             </div>
+
+            {/* Anki Review-Interval Mastery Breakdown (Exact Retention Progress!) */}
+            <AnkiMasteryBar
+              intervalsMs={vocabProgress.map((v) => v.intervalMs ?? 0)}
+              lang={lang}
+            />
+
+            {topMasteredByInterval.length > 0 && (
+              <div className="surface rounded-2xl p-5 space-y-3">
+                <h3 className="font-bold text-sm">
+                  {lang === 'ru'
+                    ? 'Лучше всего запомненные слова (по интервалу Anki)'
+                    : 'Anki 복습 간격이 가장 긴 단어 TOP (학생이 가장 잘 외운 단어)'}
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {topMasteredByInterval.map((w) => {
+                    const tier = getMasteryTierFromIntervalMs(w.intervalMs ?? 0);
+                    return (
+                      <div
+                        key={w.id}
+                        className="surface-2 rounded-xl p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-cyrillic font-bold text-sm truncate">{w.stressed}</div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                            {w.meaning}
+                          </div>
+                        </div>
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
+                          style={{ backgroundColor: tier.bg, color: tier.color }}
+                        >
+                          {formatIntervalDuration(w.intervalMs ?? 0, lang)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="surface rounded-2xl p-5 space-y-3">
               <div className="flex items-center gap-2 font-bold text-sm">
@@ -896,25 +1053,65 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             {/* Single Focused Russian-First Card */}
             {currentAudioWord && (
               <div className="surface rounded-3xl p-7 text-center space-y-6">
-                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                  <span>
-                    {(audioCardIdx % teacherAudioQueue.length) + 1} / {teacherAudioQueue.length}
-                  </span>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full font-semibold ${
-                      currentAudioSaved
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'surface-2 text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {currentAudioSaved
-                      ? lang === 'ru'
-                        ? '✓ Озвучено вами'
-                        : '✓ 원어민 녹음 완료'
-                      : lang === 'ru'
-                        ? 'Ещё не озвучено'
-                        : '미녹음 (선택)'}
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-[var(--text-secondary)]">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span>
+                      {(audioCardIdx % teacherAudioQueue.length) + 1} / {teacherAudioQueue.length}
+                    </span>
+                    {(currentAudioWord.intervalMs ?? 0) > 0 && (() => {
+                      const iv = currentAudioWord.intervalMs ?? 0;
+                      const tier = getMasteryTierFromIntervalMs(iv);
+                      return (
+                        <span
+                          className="px-2.5 py-0.5 rounded-full font-bold"
+                          style={{ backgroundColor: tier.bg, color: tier.color }}
+                        >
+                          {lang === 'ru' ? 'Интервал ученика' : '학생 기억 기간'}:{' '}
+                          {formatIntervalDuration(iv, lang)} ★
+                        </span>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full font-semibold ${
+                        currentAudioSaved
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'surface-2 text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {currentAudioSaved
+                        ? lang === 'ru'
+                          ? '✓ Озвучено вами'
+                          : '✓ 녹음 완료'
+                        : lang === 'ru'
+                          ? 'Ещё не озвучено'
+                          : '미녹음 (선택)'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveThread({
+                          targetType: 'word',
+                          targetId: currentAudioWord.id,
+                          targetLabel: `${currentAudioWord.stressed} (${currentAudioWord.meaning})`,
+                        })
+                      }
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-bold"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'ru' ? 'Письмо' : '편지'}
+                        {(() => {
+                          const cnt = allConversations.filter(
+                            (m) => m.targetType === 'word' && m.targetId === currentAudioWord.id
+                          ).length;
+                          return cnt > 0 ? ` (${cnt})` : '';
+                        })()}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* RUSSIAN WORD SHOWN FIRST & LARGEST */}
@@ -1093,6 +1290,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 />
                 <button
                   type="button"
+                  onClick={() =>
+                    setActiveThread({
+                      targetType: 'letter',
+                      targetId: selectedSpecimenLetter.id,
+                      targetLabel: `${selectedSpecimenLetter.upper} ${selectedSpecimenLetter.lower}`,
+                    })
+                  }
+                  className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-bold shrink-0"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Письмо к букве' : '이 글자 편지 대화'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleSaveSpecimen()}
                   disabled={syncing}
                   className="px-5 py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-bold shrink-0"
@@ -1195,7 +1406,83 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         )}
 
-        {/* TAB 4: SYNC & MODE SWITCH */}
+        {/* TAB 4: LETTER INBOX (All Word & Alphabet Threads in One Place!) */}
+        {activeTab === 'letters' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-4 space-y-2">
+              <h2 className="font-bold text-sm px-1">
+                ✉️ {lang === 'ru' ? 'Все переписки (буквы и слова)' : '주고받은 편지 목록 (알파벳·단어)'}
+              </h2>
+              {inboxThreads.length === 0 ? (
+                <div className="surface rounded-2xl p-6 text-center text-xs text-[var(--text-muted)]">
+                  {lang === 'ru'
+                    ? 'Пока нет писем. Вы можете открыть письмо прямо на любой букве или слове!'
+                    : '아직 주고받은 편지가 없어요. 단어나 알파벳에서 편지 버튼을 눌러 첫 대화를 시작해 보세요!'}
+                </div>
+              ) : (
+                inboxThreads.map((th) => {
+                  const active = (selectedInboxKey ?? inboxThreads[0]?.key) === th.key;
+                  return (
+                    <button
+                      key={th.key}
+                      type="button"
+                      onClick={() => setSelectedInboxKey(th.key)}
+                      className={`w-full text-left p-3.5 rounded-2xl border transition ${
+                        active
+                          ? 'bg-emerald-500/15 border-emerald-500/45'
+                          : 'surface hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm truncate">
+                          {th.targetType === 'letter' ? '🔤 ' : '📖 '}
+                          {th.targetLabel}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-bold">
+                          {th.count}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-1">
+                        {th.lastPreview}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="lg:col-span-8">
+              {(() => {
+                const current =
+                  inboxThreads.find((x) => x.key === selectedInboxKey) ?? inboxThreads[0];
+                if (!current) {
+                  return (
+                    <div className="surface rounded-2xl p-10 text-center text-sm text-[var(--text-muted)]">
+                      {lang === 'ru'
+                        ? 'Выберите переписку слева'
+                        : '왼쪽에서 대화를 선택하거나 단어/알파벳에서 새 편지를 남겨보세요.'}
+                    </div>
+                  );
+                }
+                return (
+                  <LetterThreadPanel
+                    open
+                    inline
+                    targetType={current.targetType}
+                    targetId={current.targetId}
+                    targetLabel={current.targetLabel}
+                    authorRole="teacher"
+                    uiLang={lang}
+                    messages={allConversations}
+                    onMessageSaved={(m) => void handleTeacherMessageSaved(m)}
+                  />
+                );
+              })()}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: SYNC & MODE SWITCH */}
         {activeTab === 'sync' && (
           <div className="space-y-4 max-w-2xl mx-auto">
             <div className="surface rounded-2xl p-6 space-y-4">
@@ -1226,6 +1513,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         )}
       </main>
+
+      <LetterThreadPanel
+        open={activeThread !== null}
+        onClose={() => setActiveThread(null)}
+        targetType={activeThread?.targetType ?? 'word'}
+        targetId={activeThread?.targetId ?? ''}
+        targetLabel={activeThread?.targetLabel ?? ''}
+        authorRole="teacher"
+        uiLang={lang}
+        messages={allConversations}
+        onMessageSaved={(m) => void handleTeacherMessageSaved(m)}
+      />
     </div>
   );
 };
