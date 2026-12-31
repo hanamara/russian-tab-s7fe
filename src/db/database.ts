@@ -1,6 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type { Card } from 'ts-fsrs';
 import { INITIAL_VOCAB, type VocabItem } from '../data/vocabulary';
+import { INITIAL_KOREAN_VOCAB, type KoreanVocabItem } from '../data/koreanVocab';
 import { createNewFsrsCard } from '../lib/fsrs';
 import type { AppLanguage } from '../i18n/translations';
 import type { MessageLang, TriTranslation } from '../lib/translate';
@@ -27,6 +28,27 @@ export interface VocabRecord extends VocabItem {
   pronunciationScore?: number;
   teacherNote?: string;
   updatedAt?: string;
+}
+
+export interface KoreanVocabRecord extends KoreanVocabItem {
+  card: Card;
+  pronunciationCard?: Card;
+  addedBy?: 'builtin' | 'student' | 'teacher';
+  teacherAudio?: string; // Recorded by Seonghun (Korean teacher)
+  studentAudio?: string; // Recorded by Meline (Korean student)
+  pronunciationScore?: number;
+  teacherNote?: string;
+  updatedAt?: string;
+}
+
+export interface KoreanGrammarSummary {
+  id: 'summary';
+  particlesCorrect: number;
+  particlesTotal: number;
+  politeCorrect: number;
+  politeTotal: number;
+  sentencesCorrect: number;
+  sentencesTotal: number;
 }
 
 export interface LetterProgress {
@@ -68,9 +90,9 @@ export interface TeacherLetterSpecimen {
 
 export interface ThreadMessage {
   id: string;
-  targetType: 'letter' | 'word' | 'daily';
+  targetType: 'letter' | 'word' | 'ko_letter' | 'ko_word' | 'daily';
   targetId: string;
-  targetLabel?: string; // e.g. "А а", "приве́т", or "일상 대화"
+  targetLabel?: string; // e.g. "А а", "приве́т", "ㄱ", "물", or "일상 대화"
   parentId?: string; // Reply to another message ("코멘트의 코멘트")
   author: 'student' | 'teacher';
   text: string;
@@ -116,7 +138,7 @@ export interface AppNotification {
   titleKo: string;
   titleRu: string;
   body: string;
-  targetTab: 'alphabet' | 'vocab' | 'dashboard';
+  targetTab: 'alphabet' | 'vocab' | 'dashboard' | 'teach';
   targetId?: string;
   createdAt: string;
   read: boolean;
@@ -145,9 +167,14 @@ export interface AppSettings {
   syncConfig?: SyncConfig;
   teacherGeneralNote?: string;
   teacherGeneralNoteAt?: string;
+  seonghunGeneralNote?: string;
+  seonghunGeneralNoteAt?: string;
   dailyNewWordLimit?: number;
   dailyNewWordsDate?: string;
   dailyNewWordsStudied?: number;
+  koDailyNewWordLimit?: number;
+  koDailyNewWordsDate?: string;
+  koDailyNewWordsStudied?: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -173,6 +200,16 @@ export const DEFAULT_GRAMMAR_SUMMARY: GrammarSummary = {
   verbsTotal: 0,
 };
 
+export const DEFAULT_KO_GRAMMAR_SUMMARY: KoreanGrammarSummary = {
+  id: 'summary',
+  particlesCorrect: 0,
+  particlesTotal: 0,
+  politeCorrect: 0,
+  politeTotal: 0,
+  sentencesCorrect: 0,
+  sentencesTotal: 0,
+};
+
 class RussianStudyDB extends Dexie {
   vocab!: EntityTable<VocabRecord, 'id'>;
   letterProgress!: EntityTable<LetterProgress, 'letterId'>;
@@ -185,6 +222,14 @@ class RussianStudyDB extends Dexie {
   catchmindRounds!: EntityTable<CatchmindRound, 'id'>;
   notifications!: EntityTable<AppNotification, 'id'>;
   grammarSummary!: EntityTable<GrammarSummary, 'id'>;
+  // Meline's Korean study & Seonghun's Korean teaching tables
+  koVocab!: EntityTable<KoreanVocabRecord, 'id'>;
+  koLetterProgress!: EntityTable<LetterProgress, 'letterId'>;
+  koDailyActivity!: EntityTable<DailyActivity, 'date'>;
+  koHandwritingSubmissions!: EntityTable<HandwritingSubmission, 'id'>;
+  koTeacherLetterAudio!: EntityTable<TeacherLetterAudio, 'letterId'>;
+  koTeacherLetterSpecimens!: EntityTable<TeacherLetterSpecimen, 'letterId'>;
+  koGrammarSummary!: EntityTable<KoreanGrammarSummary, 'id'>;
 
   constructor() {
     super('KirillitsaStudioDB');
@@ -243,6 +288,27 @@ class RussianStudyDB extends Dexie {
       catchmindRounds: 'id, status, drawer, createdAt, updatedAt',
       notifications: 'id, createdAt, read',
       grammarSummary: 'id',
+    });
+
+    this.version(6).stores({
+      vocab: 'id, deckId, isCustom, addedBy, masteryStep',
+      letterProgress: 'letterId, mastered',
+      dailyActivity: 'date',
+      settings: 'id',
+      handwritingSubmissions: 'id, letterId, createdAt',
+      teacherLetterAudio: 'letterId',
+      teacherLetterSpecimens: 'letterId',
+      threadMessages: 'id, targetType, targetId, parentId, createdAt',
+      catchmindRounds: 'id, status, drawer, createdAt, updatedAt',
+      notifications: 'id, createdAt, read',
+      grammarSummary: 'id',
+      koVocab: 'id, deckId, isCustom, addedBy',
+      koLetterProgress: 'letterId, mastered',
+      koDailyActivity: 'date',
+      koHandwritingSubmissions: 'id, letterId, createdAt',
+      koTeacherLetterAudio: 'letterId',
+      koTeacherLetterSpecimens: 'letterId',
+      koGrammarSummary: 'id',
     });
   }
 }
@@ -320,6 +386,11 @@ export async function initializeDatabase(): Promise<void> {
     await db.grammarSummary.put(DEFAULT_GRAMMAR_SUMMARY);
   }
 
+  const existingKoGrammar = await db.koGrammarSummary.get('summary');
+  if (!existingKoGrammar) {
+    await db.koGrammarSummary.put(DEFAULT_KO_GRAMMAR_SUMMARY);
+  }
+
   const existingIds = new Set((await db.vocab.toCollection().primaryKeys()) as string[]);
   const toInsert: VocabRecord[] = [];
   const now = new Date();
@@ -338,6 +409,60 @@ export async function initializeDatabase(): Promise<void> {
   if (toInsert.length > 0) {
     await db.vocab.bulkAdd(toInsert);
   }
+
+  const existingKoIds = new Set((await db.koVocab.toCollection().primaryKeys()) as string[]);
+  const koToInsert: KoreanVocabRecord[] = [];
+  for (const item of INITIAL_KOREAN_VOCAB) {
+    if (!existingKoIds.has(item.id)) {
+      koToInsert.push({
+        ...item,
+        addedBy: 'builtin',
+        card: createNewFsrsCard(now),
+      });
+    }
+  }
+  if (koToInsert.length > 0) {
+    await db.koVocab.bulkAdd(koToInsert);
+  }
+}
+
+export async function recordKoreanActivity(delta: {
+  reviewsCount?: number;
+  lettersPracticed?: number;
+  grammarSolved?: number;
+}): Promise<void> {
+  const date = getTodayKey();
+  const current = (await db.koDailyActivity.get(date)) ?? {
+    date,
+    reviewsCount: 0,
+    lettersPracticed: 0,
+    grammarSolved: 0,
+  };
+  await db.koDailyActivity.put({
+    date,
+    reviewsCount: current.reviewsCount + (delta.reviewsCount ?? 0),
+    lettersPracticed: current.lettersPracticed + (delta.lettersPracticed ?? 0),
+    grammarSolved: current.grammarSolved + (delta.grammarSolved ?? 0),
+  });
+}
+
+export async function recordKoreanGrammarAttempt(
+  category: 'particles' | 'polite' | 'sentences',
+  correct: boolean
+): Promise<void> {
+  const current = (await db.koGrammarSummary.get('summary')) ?? DEFAULT_KO_GRAMMAR_SUMMARY;
+  const next = { ...current };
+  if (category === 'particles') {
+    next.particlesTotal += 1;
+    if (correct) next.particlesCorrect += 1;
+  } else if (category === 'polite') {
+    next.politeTotal += 1;
+    if (correct) next.politeCorrect += 1;
+  } else {
+    next.sentencesTotal += 1;
+    if (correct) next.sentencesCorrect += 1;
+  }
+  await db.koGrammarSummary.put(next);
 }
 
 export async function recordActivity(delta: {
@@ -393,6 +518,13 @@ export async function exportBackupJson(): Promise<string> {
     catchmindRounds,
     notifications,
     grammarSummary,
+    koVocab,
+    koLetterProgress,
+    koDailyActivity,
+    koHandwritingSubmissions,
+    koTeacherLetterAudio,
+    koTeacherLetterSpecimens,
+    koGrammarSummary,
   ] = await Promise.all([
     db.vocab.toArray(),
     db.letterProgress.toArray(),
@@ -405,11 +537,18 @@ export async function exportBackupJson(): Promise<string> {
     db.catchmindRounds.toArray(),
     db.notifications.toArray(),
     db.grammarSummary.toArray(),
+    db.koVocab.toArray(),
+    db.koLetterProgress.toArray(),
+    db.koDailyActivity.toArray(),
+    db.koHandwritingSubmissions.toArray(),
+    db.koTeacherLetterAudio.toArray(),
+    db.koTeacherLetterSpecimens.toArray(),
+    db.koGrammarSummary.toArray(),
   ]);
 
   return JSON.stringify(
     {
-      schemaVersion: 5,
+      schemaVersion: 6,
       exportedAt: new Date().toISOString(),
       appVersion: __APP_VERSION__,
       vocab,
@@ -423,6 +562,13 @@ export async function exportBackupJson(): Promise<string> {
       catchmindRounds,
       notifications,
       grammarSummary,
+      koVocab,
+      koLetterProgress,
+      koDailyActivity,
+      koHandwritingSubmissions,
+      koTeacherLetterAudio,
+      koTeacherLetterSpecimens,
+      koGrammarSummary,
     },
     null,
     2
@@ -442,6 +588,13 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
     catchmindRounds?: CatchmindRound[];
     notifications?: AppNotification[];
     grammarSummary?: GrammarSummary[];
+    koVocab?: KoreanVocabRecord[];
+    koLetterProgress?: LetterProgress[];
+    koDailyActivity?: DailyActivity[];
+    koHandwritingSubmissions?: HandwritingSubmission[];
+    koTeacherLetterAudio?: TeacherLetterAudio[];
+    koTeacherLetterSpecimens?: TeacherLetterSpecimen[];
+    koGrammarSummary?: KoreanGrammarSummary[];
   };
 
   if (!Array.isArray(parsed.vocab)) {
@@ -480,6 +633,13 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       db.catchmindRounds,
       db.notifications,
       db.grammarSummary,
+      db.koVocab,
+      db.koLetterProgress,
+      db.koDailyActivity,
+      db.koHandwritingSubmissions,
+      db.koTeacherLetterAudio,
+      db.koTeacherLetterSpecimens,
+      db.koGrammarSummary,
     ],
     async () => {
       await db.vocab.clear();
@@ -522,6 +682,50 @@ export async function importBackupJson(raw: string): Promise<{ vocabCount: numbe
       }
       if (Array.isArray(parsed.settings) && parsed.settings.length > 0) {
         await db.settings.put({ ...DEFAULT_SETTINGS, ...parsed.settings[0], id: 'default' });
+      }
+      if (Array.isArray(parsed.koVocab)) {
+        const restoredKo = parsed.koVocab.map((item) => ({
+          ...item,
+          card: {
+            ...item.card,
+            due: new Date(item.card.due),
+            last_review: item.card.last_review ? new Date(item.card.last_review) : undefined,
+          },
+          pronunciationCard: item.pronunciationCard
+            ? {
+                ...item.pronunciationCard,
+                due: new Date(item.pronunciationCard.due),
+                last_review: item.pronunciationCard.last_review
+                  ? new Date(item.pronunciationCard.last_review)
+                  : undefined,
+              }
+            : undefined,
+        }));
+        await db.koVocab.clear();
+        await db.koVocab.bulkPut(restoredKo);
+      }
+      if (Array.isArray(parsed.koLetterProgress)) {
+        await db.koLetterProgress.clear();
+        await db.koLetterProgress.bulkPut(parsed.koLetterProgress);
+      }
+      if (Array.isArray(parsed.koDailyActivity)) {
+        await db.koDailyActivity.clear();
+        await db.koDailyActivity.bulkPut(parsed.koDailyActivity);
+      }
+      if (Array.isArray(parsed.koHandwritingSubmissions)) {
+        await db.koHandwritingSubmissions.clear();
+        await db.koHandwritingSubmissions.bulkPut(parsed.koHandwritingSubmissions);
+      }
+      if (Array.isArray(parsed.koTeacherLetterAudio)) {
+        await db.koTeacherLetterAudio.clear();
+        await db.koTeacherLetterAudio.bulkPut(parsed.koTeacherLetterAudio);
+      }
+      if (Array.isArray(parsed.koTeacherLetterSpecimens)) {
+        await db.koTeacherLetterSpecimens.clear();
+        await db.koTeacherLetterSpecimens.bulkPut(parsed.koTeacherLetterSpecimens);
+      }
+      if (Array.isArray(parsed.koGrammarSummary) && parsed.koGrammarSummary.length > 0) {
+        await db.koGrammarSummary.put(parsed.koGrammarSummary[0]);
       }
     }
   );

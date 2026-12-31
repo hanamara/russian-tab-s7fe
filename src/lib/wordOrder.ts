@@ -1,4 +1,4 @@
-import type { VocabRecord } from '../db/database';
+import type { KoreanVocabRecord, VocabRecord } from '../db/database';
 import { getCardIntervalMs } from './mastery';
 import { stripStress } from './stress';
 
@@ -44,5 +44,38 @@ export function sortVocabByBestLearned(items: VocabRecord[]): VocabRecord[] {
     if (a.card.reps !== b.card.reps) return b.card.reps - a.card.reps;
 
     return getCyrillicLetterCount(a.stressed) - getCyrillicLetterCount(b.stressed);
+  });
+}
+
+export function getHangulSyllableCount(korean: string): number {
+  const syl = korean.match(/[\uAC00-\uD7A3]/g);
+  return syl ? syl.length : korean.trim().length;
+}
+
+export function sortKoreanVocabShortestFirst<
+  T extends { id: string; korean: string; addedBy?: string }
+>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aTeacher = a.addedBy === 'teacher' ? 0 : 1;
+    const bTeacher = b.addedBy === 'teacher' ? 0 : 1;
+    if (aTeacher !== bTeacher) return aTeacher - bTeacher;
+
+    const aLen = getHangulSyllableCount(a.korean);
+    const bLen = getHangulSyllableCount(b.korean);
+    if (aLen !== bLen) return aLen - bLen;
+
+    return a.id.localeCompare(b.id, undefined, { numeric: true });
+  });
+}
+
+export function sortKoreanVocabByBestLearned(items: KoreanVocabRecord[]): KoreanVocabRecord[] {
+  return [...items].sort((a, b) => {
+    const aMs = getCardIntervalMs(a.card);
+    const bMs = getCardIntervalMs(b.card);
+    if (aMs !== bMs) return bMs - aMs;
+
+    if (a.card.reps !== b.card.reps) return b.card.reps - a.card.reps;
+
+    return getHangulSyllableCount(a.korean) - getHangulSyllableCount(b.korean);
   });
 }

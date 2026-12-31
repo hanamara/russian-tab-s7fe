@@ -1,5 +1,5 @@
 import { normalizeRussianInput } from './stress';
-import { speakRussian } from './tts';
+import { speakKorean, speakRussian } from './tts';
 
 /**
  * Detects Android mobile browsers (such as Galaxy Tab S7 FE Chrome / WebAPK)
@@ -152,6 +152,106 @@ export function playRussianWordOrTeacherAudio(
   } else {
     speakRussian(text, rate);
   }
+}
+
+/**
+ * Plays Seonghun's recorded native Korean voice if available, otherwise falls back to Korean TTS.
+ */
+export function playKoreanWordOrTeacherAudio(
+  text: string,
+  teacherAudio?: string,
+  rate = 0.9
+): void {
+  if (teacherAudio) {
+    void playAudioDataUrl(teacherAudio, rate);
+  } else {
+    speakKorean(text, rate);
+  }
+}
+
+export function computeKoreanSimilarity(expected: string, heard: string): number {
+  const a = expected.replace(/[^\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]/g, '').trim();
+  const b = heard.replace(/[^\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]/g, '').trim();
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () =>
+    new Array<number>(b.length + 1).fill(0)
+  );
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+
+  const maxLen = Math.max(a.length, b.length);
+  return Math.max(0, Math.round((1 - dp[a.length][b.length] / maxLen) * 100));
+}
+
+export function startKoreanSpeechCheck(
+  expectedWord: string,
+  onResult: (res: SpeechCheckResult) => void
+): { stop: () => void; supported: boolean } {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+  if (!Ctor) {
+    return { stop: () => {}, supported: false };
+  }
+
+  const recognition = new Ctor();
+  recognition.lang = 'ko-KR';
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 3;
+
+  recognition.onresult = (event: SpeechRecognitionEventLike) => {
+    let bestTranscript = '';
+    let bestScore = -1;
+    const lastRes = event.results[event.results.length - 1];
+    if (!lastRes) return;
+
+    for (let i = 0; i < lastRes.length; i++) {
+      const alt = lastRes[i].transcript;
+      const sc = computeKoreanSimilarity(expectedWord, alt);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestTranscript = alt;
+      }
+    }
+
+    onResult({
+      supported: true,
+      transcript: bestTranscript,
+      similarity: Math.max(0, bestScore),
+    });
+  };
+
+  recognition.onerror = () => {
+    // Gracefully keep audio recording working
+  };
+
+  try {
+    recognition.start();
+  } catch {
+    // ignore
+  }
+
+  return {
+    supported: true,
+    stop: () => {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+    },
+  };
 }
 
 /**

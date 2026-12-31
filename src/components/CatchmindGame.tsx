@@ -355,8 +355,8 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
             </h2>
             <p className="text-[11px] text-[var(--text-secondary)]">
               {uiLang === 'ru'
-                ? 'По очереди рисуйте слово — после отгадки покажем 🇷🇺 и 🇰🇷 с озвучкой!'
-                : '선생님과 학생이 번갈아 그림을 그리고 맞추며 러시아어·한국어를 함께 익혀요!'}
+                ? 'Сонхун и Meline по очереди рисуют слово — после отгадки покажем 🇷🇺 и 🇰🇷 с озвучкой!'
+                : '성훈과 Meline이 번갈아 그림을 그리고 맞추며 러시아어·한국어를 함께 익혀요!'}
             </p>
           </div>
         </div>
@@ -544,11 +544,11 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
               <span>
                 {role === 'student'
                   ? uiLang === 'ru'
-                    ? 'Отправить рисунок учителю!'
-                    : '🚀 그림 출제하기 (선생님께 보내기!)'
+                    ? 'Отправить рисунок для Meline!'
+                    : '🚀 그림 출제하기 (Meline에게 보내기!)'
                   : uiLang === 'ru'
-                    ? 'Отправить рисунок ученику!'
-                    : '🚀 그림 출제하기 (학생에게 보내기!)'}
+                    ? 'Отправить рисунок Сонхуну!'
+                    : '🚀 그림 출제하기 (성훈에게 보내기!)'}
               </span>
             </button>
           </div>
@@ -561,11 +561,11 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
               <span className="font-bold text-emerald-400">
                 {activeGuessingRound.drawer === 'teacher'
                   ? uiLang === 'ru'
-                    ? '👩‍🏫 Учитель нарисовал(а) слово! Что это?'
-                    : '👩‍🏫 선생님이 그린 그림이에요! 무엇일까요?'
+                    ? '🌸 Meline нарисовала слово! Что это?'
+                    : '🌸 Meline이 그린 그림이에요! 무엇일까요?'
                   : uiLang === 'ru'
-                    ? '🎓 Ученик нарисовал слово! Что это?'
-                    : '🎓 학생이 그린 그림이에요! 무엇일까요?'}
+                    ? '💙 Сонхун нарисовал слово! Что это?'
+                    : '💙 성훈이 그린 그림이에요! 무엇일까요?'}
               </span>
               <span className="text-[11px] text-[var(--text-muted)]">
                 {new Date(activeGuessingRound.createdAt).toLocaleTimeString(
@@ -721,11 +721,11 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
                 ⏳{' '}
                 {role === 'student'
                   ? uiLang === 'ru'
-                    ? 'Ждём, пока учитель угадает ваш рисунок!'
-                    : '선생님이 내 그림을 맞추기를 기다리는 중이에요!'
+                    ? 'Ждём, пока Meline угадает ваш рисунок!'
+                    : 'Meline이 내 그림을 맞추기를 기다리는 중이에요!'
                   : uiLang === 'ru'
-                    ? 'Ждём, пока ученик угадает ваш рисунок!'
-                    : '학생이 내 그림을 맞추기를 기다리는 중이에요!'}
+                    ? 'Ждём, пока Сонхун угадает ваш рисунок!'
+                    : '성훈이 내 그림을 맞추기를 기다리는 중이에요!'}
               </span>
 
               <button

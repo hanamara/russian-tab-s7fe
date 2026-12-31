@@ -71,6 +71,43 @@ export function speakRussian(text: string, rate = 0.9): void {
   window.speechSynthesis.speak(utterance);
 }
 
+export function pickBestKoreanVoice(): SpeechSynthesisVoice | null {
+  const voices = getVoices().filter((v) => v.lang.toLowerCase().startsWith('ko'));
+  if (voices.length === 0) return null;
+
+  const scored = [...voices].sort((a, b) => {
+    const score = (v: SpeechSynthesisVoice) => {
+      let s = 0;
+      if (v.lang.toLowerCase() === 'ko-kr') s += 10;
+      if (v.localService) s += 5;
+      const n = v.name.toLowerCase();
+      if (n.includes('google') || n.includes('samsung') || n.includes('natural')) s += 8;
+      return s;
+    };
+    return score(b) - score(a);
+  });
+  return scored[0];
+}
+
+export function speakKorean(text: string, rate = 0.9): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const clean = text.trim();
+  if (!clean) return;
+
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(clean);
+  utterance.lang = 'ko-KR';
+  utterance.rate = rate;
+  utterance.pitch = 1.0;
+
+  const voice = pickBestKoreanVoice();
+  if (voice) {
+    utterance.voice = voice;
+  }
+
+  window.speechSynthesis.speak(utterance);
+}
+
 export function stopSpeaking(): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   window.speechSynthesis.cancel();

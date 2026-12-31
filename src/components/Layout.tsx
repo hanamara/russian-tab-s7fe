@@ -13,12 +13,20 @@ import {
   ScrollText,
   Settings,
   Sun,
+  UserCheck,
 } from 'lucide-react';
 import type { AppSettings, ThemeMode } from '../db/database';
 import { t } from '../i18n/translations';
 import type { PwaUpdateState } from '../lib/pwa';
 
-export type NavTab = 'dashboard' | 'alphabet' | 'vocab' | 'pronunciation' | 'grammar' | 'settings';
+export type NavTab =
+  | 'dashboard'
+  | 'alphabet'
+  | 'vocab'
+  | 'pronunciation'
+  | 'grammar'
+  | 'teach'
+  | 'settings';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -33,6 +41,7 @@ interface LayoutProps {
   pwaState: PwaUpdateState;
   onApplyUpdate: () => void;
   dueCount: number;
+  teachBadgeCount?: number;
   children: React.ReactNode;
 }
 
@@ -55,18 +64,46 @@ export const Layout: React.FC<LayoutProps> = ({
   pwaState,
   onApplyUpdate,
   dueCount,
+  teachBadgeCount = 0,
   children,
 }) => {
   const lang = settings.language;
+  const isMeline = settings.role === 'teacher';
 
-  const navItems: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'dashboard', label: t(lang, 'navHome'), icon: Home },
-    { id: 'alphabet', label: t(lang, 'navAlphabet'), icon: PenTool },
-    { id: 'vocab', label: t(lang, 'navVocab'), icon: BookMarked },
-    { id: 'pronunciation', label: t(lang, 'navPronunciation'), icon: Mic },
-    { id: 'grammar', label: t(lang, 'navGrammar'), icon: GraduationCap },
-    { id: 'settings', label: t(lang, 'navSettings'), icon: Settings },
-  ];
+  const navItems: {
+    id: NavTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    highlight?: boolean;
+  }[] = isMeline
+    ? [
+        { id: 'dashboard', label: lang === 'ru' ? 'Главная' : '홈', icon: Home },
+        { id: 'alphabet', label: lang === 'ru' ? 'Хангыль' : '한글', icon: PenTool },
+        { id: 'vocab', label: lang === 'ru' ? 'Слова KO' : '한국어', icon: BookMarked },
+        { id: 'pronunciation', label: lang === 'ru' ? 'Озвучка' : '발음', icon: Mic },
+        { id: 'grammar', label: lang === 'ru' ? 'Грамм.' : '문법', icon: GraduationCap },
+        {
+          id: 'teach',
+          label: lang === 'ru' ? 'Сонхун' : '성훈 관리',
+          icon: UserCheck,
+          highlight: true,
+        },
+        { id: 'settings', label: lang === 'ru' ? 'Настр.' : '설정', icon: Settings },
+      ]
+    : [
+        { id: 'dashboard', label: t(lang, 'navHome'), icon: Home },
+        { id: 'alphabet', label: t(lang, 'navAlphabet'), icon: PenTool },
+        { id: 'vocab', label: t(lang, 'navVocab'), icon: BookMarked },
+        { id: 'pronunciation', label: t(lang, 'navPronunciation'), icon: Mic },
+        { id: 'grammar', label: t(lang, 'navGrammar'), icon: GraduationCap },
+        {
+          id: 'teach',
+          label: 'Meline',
+          icon: UserCheck,
+          highlight: true,
+        },
+        { id: 'settings', label: t(lang, 'navSettings'), icon: Settings },
+      ];
 
   const themeLabel =
     settings.theme === 'dark'
@@ -88,21 +125,34 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col md:flex-row bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* Desktop / Tab S7 FE Landscape Navigation Rail */}
-      <aside className="hidden md:flex flex-col items-center justify-between w-[82px] shrink-0 py-3.5 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none">
-        <div className="flex flex-col items-center gap-2.5 w-full">
-          {/* App Brand Mark */}
+      {/* Desktop / Tab S7 FE Landscape Navigation Rail (Unified for BOTH 성훈 & Meline!) */}
+      <aside className="hidden md:flex flex-col items-center justify-between w-[86px] shrink-0 py-3 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none">
+        <div className="flex flex-col items-center gap-2 w-full">
+          {/* Active Profile Avatar Badge */}
           <button
             type="button"
             onClick={() => onSelectTab('dashboard')}
-            className="w-11 h-11 rounded-2xl bg-[var(--accent)] text-white font-cursive-alt text-2xl font-bold flex items-center justify-center shadow-md"
-            title="Кириллица Studio"
+            className="flex flex-col items-center gap-1 group"
+            title={isMeline ? 'Meline (🇰🇷 공부 · 🇷🇺 선생님)' : '성훈 (🇷🇺 공부 · 🇰🇷 선생님)'}
           >
-            Я
+            <div
+              className={`w-11 h-11 rounded-2xl text-white font-bold flex items-center justify-center shadow-md text-lg transition group-hover:scale-105 ${
+                isMeline ? 'bg-emerald-500' : 'bg-[var(--accent)]'
+              }`}
+            >
+              {isMeline ? 'M' : '성'}
+            </div>
+            <span
+              className={`text-[10px] font-bold leading-none ${
+                isMeline ? 'text-emerald-400' : 'text-[var(--accent)]'
+              }`}
+            >
+              {isMeline ? 'Meline' : '성훈'}
+            </span>
           </button>
 
           {/* Primary Navigation */}
-          <nav className="flex flex-col items-center gap-1 w-full px-2">
+          <nav className="flex flex-col items-center gap-1 w-full px-2 mt-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -113,15 +163,26 @@ export const Layout: React.FC<LayoutProps> = ({
                   onClick={() => onSelectTab(item.id)}
                   className={`relative w-full py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition ${
                     active
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-2)] hover:text-[var(--text-primary)]'
+                      ? isMeline
+                        ? 'bg-emerald-500/18 text-emerald-400 font-semibold'
+                        : 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                      : item.highlight
+                        ? 'text-amber-400 hover:bg-amber-500/12'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-2)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon className="w-5 h-5" />
-                  <span className="text-[10px] leading-none">{item.label}</span>
+                  <span className="text-[10px] leading-none truncate max-w-full px-0.5">
+                    {item.label}
+                  </span>
                   {item.id === 'vocab' && dueCount > 0 && (
                     <span className="absolute top-1 right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
                       {dueCount > 99 ? '99+' : dueCount}
+                    </span>
+                  )}
+                  {item.id === 'teach' && teachBadgeCount > 0 && (
+                    <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center">
+                      {teachBadgeCount > 9 ? '9+' : teachBadgeCount}
                     </span>
                   )}
                 </button>
@@ -130,8 +191,8 @@ export const Layout: React.FC<LayoutProps> = ({
           </nav>
         </div>
 
-        {/* Bottom quick tools: Notifications, Sync, Language, Cheat sheet, Stress, Theme */}
-        <div className="flex flex-col items-center gap-1.5 w-full px-2">
+        {/* Bottom quick tools */}
+        <div className="flex flex-col items-center gap-1 w-full px-2">
           <button
             type="button"
             onClick={onOpenNotifications}
@@ -180,20 +241,22 @@ export const Layout: React.FC<LayoutProps> = ({
             <span className="text-[9px]">{t(lang, 'navCheatSheet')}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onUpdateSettings({ showStress: !settings.showStress })}
-            className={`w-full py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition ${
-              settings.showStress
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-2)]'
-            }`}
-          >
-            <span className="text-xs font-cyrillic font-bold leading-none">а́</span>
-            <span className="text-[9px]">
-              {settings.showStress ? t(lang, 'stressOn') : t(lang, 'stressOff')}
-            </span>
-          </button>
+          {!isMeline && (
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ showStress: !settings.showStress })}
+              className={`w-full py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition ${
+                settings.showStress
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-2)]'
+              }`}
+            >
+              <span className="text-xs font-cyrillic font-bold leading-none">а́</span>
+              <span className="text-[9px]">
+                {settings.showStress ? t(lang, 'stressOn') : t(lang, 'stressOff')}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -209,10 +272,14 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Portrait / Narrow Top Bar */}
       <header className="flex md:hidden items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-[var(--accent)] text-white font-cursive-alt text-lg font-bold flex items-center justify-center">
-            Я
+          <div
+            className={`w-8 h-8 rounded-xl text-white text-sm font-bold flex items-center justify-center ${
+              isMeline ? 'bg-emerald-500' : 'bg-[var(--accent)]'
+            }`}
+          >
+            {isMeline ? 'M' : '성'}
           </div>
-          <span className="font-bold text-sm">Кириллица</span>
+          <span className="font-bold text-sm">{isMeline ? 'Meline' : '성훈'}</span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -273,7 +340,7 @@ export const Layout: React.FC<LayoutProps> = ({
       </main>
 
       {/* Portrait Bottom Navigation */}
-      <nav className="flex md:hidden items-center justify-around py-1.5 px-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
+      <nav className="flex md:hidden items-center justify-around py-1.5 px-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0 overflow-x-auto">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -282,14 +349,18 @@ export const Layout: React.FC<LayoutProps> = ({
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`relative flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] ${
-                active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-secondary)]'
+              className={`relative flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] shrink-0 ${
+                active
+                  ? isMeline
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-[var(--accent)] font-semibold'
+                  : 'text-[var(--text-secondary)]'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <Icon className="w-4 h-4" />
               <span>{item.label}</span>
               {item.id === 'vocab' && dueCount > 0 && (
-                <span className="absolute top-0.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                <span className="absolute top-0 right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
                   {dueCount > 99 ? '99+' : dueCount}
                 </span>
               )}

@@ -184,7 +184,7 @@ export const Settings: React.FC<SettingsProps> = ({
         <div className="space-y-2.5">
           <div className="flex items-center gap-2 font-bold text-sm">
             <UserCheck className="w-4 h-4 text-emerald-400" />
-            <span>{lang === 'ru' ? 'Текущий режим' : '사용 모드 전환'}</span>
+            <span>{lang === 'ru' ? 'Профиль (성훈 / Meline)' : '프로필 전환 (성훈 / Meline)'}</span>
           </div>
           <div className="flex gap-2">
             <button
@@ -196,7 +196,7 @@ export const Settings: React.FC<SettingsProps> = ({
                   : 'surface-2 text-[var(--text-secondary)]'
               }`}
             >
-              {t(lang, 'studentModeTitle')}
+              💙 성훈 (🇷🇺 공부 · 🇰🇷 선생님)
             </button>
             <button
               type="button"
@@ -207,7 +207,7 @@ export const Settings: React.FC<SettingsProps> = ({
                   : 'surface-2 text-[var(--text-secondary)]'
               }`}
             >
-              {t(lang, 'teacherModeTitle')}
+              🌸 Meline (🇰🇷 공부 · 🇷🇺 선생님)
             </button>
           </div>
         </div>

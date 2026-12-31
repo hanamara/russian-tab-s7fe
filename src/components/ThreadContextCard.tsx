@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { CYRILLIC_ALPHABET } from '../data/alphabet';
+import { HANGUL_ALPHABET } from '../data/hangul';
+import { INITIAL_KOREAN_VOCAB } from '../data/koreanVocab';
 import { INITIAL_VOCAB, type Gender, type PartOfSpeech } from '../data/vocabulary';
 import type { AppLanguage } from '../i18n/translations';
 import { playAudioDataUrl } from '../lib/audio';
@@ -18,11 +20,11 @@ import {
   formatIntervalDuration,
   getMasteryTierFromIntervalMs,
 } from '../lib/mastery';
-import { speakRussian } from '../lib/tts';
+import { speakKorean, speakRussian } from '../lib/tts';
 import { GenderBadge, RussianText } from './RussianText';
 
 interface ThreadContextCardProps {
-  targetType: 'letter' | 'word';
+  targetType: 'letter' | 'word' | 'ko_letter' | 'ko_word';
   targetId: string;
   lang: AppLanguage;
   gistState: FullGistState;
@@ -128,6 +130,62 @@ export const ThreadContextCard: React.FC<ThreadContextCardProps> = ({
       pronunciationScore,
       intervalMs,
       reps,
+    };
+  }, [targetType, targetId, gistState]);
+
+  // KOREAN HANGUL CONTEXT (For Seonghun teaching Meline!)
+  const koLetterObj = useMemo(
+    () =>
+      targetType === 'ko_letter'
+        ? HANGUL_ALPHABET.find((l) => l.id === targetId) ?? null
+        : null,
+    [targetType, targetId]
+  );
+
+  const koLetterSubmissions = useMemo(() => {
+    if (targetType !== 'ko_letter') return [];
+    return [...(gistState.koHandwriting?.submissions ?? [])]
+      .filter((s) => s.letterId === targetId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [gistState.koHandwriting?.submissions, targetType, targetId]);
+
+  const koTeacherLetterAudio =
+    targetType === 'ko_letter'
+      ? gistState.koTeacherPack?.letterAudio?.[targetId]?.audioDataUrl
+      : undefined;
+
+  const koTeacherSpecimen =
+    targetType === 'ko_letter'
+      ? gistState.koTeacherPack?.letterSpecimens?.[targetId]
+      : undefined;
+
+  // KOREAN WORD CONTEXT (For Seonghun teaching Meline!)
+  const koWordContext = useMemo(() => {
+    if (targetType !== 'ko_word') return null;
+    const builtin = INITIAL_KOREAN_VOCAB.find((w) => w.id === targetId);
+    const teacherCustom = gistState.koTeacherPack?.customWords?.find((w) => w.id === targetId);
+    const studentProg = gistState.koStudentProgress?.vocabProgress?.find((w) => w.id === targetId);
+
+    if (!builtin && !teacherCustom && !studentProg) return null;
+
+    return {
+      id: targetId,
+      korean: teacherCustom?.korean ?? builtin?.korean ?? studentProg?.korean ?? targetId,
+      meaningRu: teacherCustom?.meaningRu ?? builtin?.meaningRu ?? studentProg?.meaningRu ?? '',
+      meaningEn: teacherCustom?.meaningEn ?? builtin?.meaningEn ?? studentProg?.meaningEn ?? '',
+      russianPron:
+        teacherCustom?.russianPron ?? builtin?.russianPron ?? studentProg?.russianPron ?? '',
+      pos: (teacherCustom?.pos ?? builtin?.pos ?? studentProg?.pos ?? 'noun') as PartOfSpeech,
+      exampleKo: teacherCustom?.exampleKo ?? builtin?.exampleKo ?? studentProg?.exampleKo ?? '',
+      exampleRu: teacherCustom?.exampleRu ?? builtin?.exampleRu ?? studentProg?.exampleRu ?? '',
+      note: teacherCustom?.note ?? builtin?.note ?? studentProg?.note ?? '',
+      teacherAudio:
+        gistState.koTeacherPack?.wordAudioOverrides?.[targetId]?.audioDataUrl ??
+        teacherCustom?.teacherAudio,
+      studentAudio: studentProg?.studentAudio,
+      pronunciationScore: studentProg?.pronunciationScore,
+      intervalMs: studentProg?.intervalMs ?? 0,
+      reps: studentProg?.reps ?? 0,
     };
   }, [targetType, targetId, gistState]);
 
@@ -559,6 +617,294 @@ export const ThreadContextCard: React.FC<ThreadContextCardProps> = ({
           <div className="text-[11px] px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-400">
             💡 <span className="font-semibold">{lang === 'ru' ? 'Заметка на карточке:' : '카드 참고 설명:'}</span>{' '}
             {wordContext.note}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // RENDER: KOREAN HANGUL LETTER CONTEXT (For Seonghun teaching Meline!)
+  // =========================================================================
+  if (targetType === 'ko_letter' && koLetterObj) {
+    const activeSub = koLetterSubmissions[selectedSubIdx] ?? koLetterSubmissions[0] ?? null;
+    const isRecLetter = recordingTarget === `inbox-letter-${koLetterObj.id}`;
+    return (
+      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="px-4 py-2 rounded-xl bg-blue-500/15 text-blue-400 text-center">
+              <div className="text-3xl font-bold leading-tight">{koLetterObj.char}</div>
+              <div className="text-[11px] font-semibold">{koLetterObj.syllableDemo}</div>
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-bold">
+                  {koLetterObj.nameKo} ({koLetterObj.nameRu})
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-bold">
+                  [{koLetterObj.russianSound}] · {koLetterObj.ipa}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                <span>{lang === 'ru' ? 'Пример:' : '대표 단어:'}</span>
+                <button
+                  type="button"
+                  onClick={() => speakKorean(koLetterObj.example.korean, 0.85)}
+                  className="inline-flex items-center gap-1 font-bold text-[var(--text-primary)] hover:text-blue-400"
+                >
+                  <span>{koLetterObj.example.korean}</span>
+                  <Volume2 className="w-3.5 h-3.5 text-blue-400" />
+                </button>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  [{koLetterObj.example.russianPron}] · {koLetterObj.example.meaningRu}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => speakKorean(`${koLetterObj.syllableDemo}. ${koLetterObj.example.korean}`, 0.85)}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl surface-2 text-xs font-semibold"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-blue-400" />
+              <span>TTS</span>
+            </button>
+            {koTeacherLetterAudio && (
+              <button
+                type="button"
+                onClick={() => void playAudioDataUrl(koTeacherLetterAudio)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-500/15 text-blue-400 text-xs font-bold"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>{lang === 'ru' ? 'Голос Сонхуна' : '내 발음 듣기'}</span>
+              </button>
+            )}
+            {onToggleRecordLetterAudio && (
+              <button
+                type="button"
+                onClick={() => onToggleRecordLetterAudio(koLetterObj.id)}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold ${
+                  isRecLetter ? 'bg-rose-500 text-white animate-pulse' : 'bg-blue-500 text-white'
+                }`}
+              >
+                {isRecLetter ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                <span>{isRecLetter ? '중지' : '발음 녹음'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-xl p-3 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-emerald-400">
+                🌸 {lang === 'ru' ? 'Пропись Meline' : 'Meline이 쓴 한글 필기'} ({koLetterSubmissions.length})
+              </span>
+              {koLetterSubmissions.length > 1 && (
+                <div className="flex gap-1">
+                  {koLetterSubmissions.slice(0, 4).map((s, idx) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setSelectedSubIdx(idx)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        (selectedSubIdx < koLetterSubmissions.length ? selectedSubIdx : 0) === idx
+                          ? 'bg-emerald-500 text-white'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      #{idx + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {activeSub ? (
+              <img
+                src={activeSub.imageDataUrl}
+                alt={`Meline Hangul ${koLetterObj.char}`}
+                onClick={() => setZoomImageUrl(activeSub.imageDataUrl)}
+                className="w-full max-h-36 object-contain rounded-lg bg-[#faf6ec] cursor-zoom-in"
+              />
+            ) : (
+              <div className="py-5 text-center text-xs text-[var(--text-muted)]">
+                아직 Meline이 제출한 한글 필기가 없어요.
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl p-3 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2 flex flex-col justify-between">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-blue-400">
+                💙 {lang === 'ru' ? 'Образец Сонхуна' : '성훈 한글 본보기'}
+              </span>
+              {onJumpToLetterSpecimen && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToLetterSpecimen(koLetterObj.id)}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/15 text-blue-400 text-[10px] font-bold"
+                >
+                  <PenTool className="w-3 h-3" />
+                  <span>본보기 쓰기</span>
+                </button>
+              )}
+            </div>
+            {koTeacherSpecimen?.imageDataUrl ? (
+              <img
+                src={koTeacherSpecimen.imageDataUrl}
+                alt="Seonghun Hangul specimen"
+                onClick={() => setZoomImageUrl(koTeacherSpecimen.imageDataUrl)}
+                className="w-full max-h-36 object-contain rounded-lg bg-[#faf6ec] cursor-zoom-in"
+              />
+            ) : (
+              <div className="py-5 text-center text-xs text-[var(--text-muted)]">
+                위 버튼으로 성훈 본인의 한글 필기 본보기를 써줄 수 있어요.
+              </div>
+            )}
+          </div>
+        </div>
+
+        {zoomImageUrl && (
+          <div
+            onClick={() => setZoomImageUrl(null)}
+            className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full bg-[#faf6ec] rounded-2xl p-3 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setZoomImageUrl(null)}
+                className="absolute top-3 right-3 p-2 rounded-xl bg-black/70 text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <img src={zoomImageUrl} alt="Zoomed" className="w-full max-h-[80vh] object-contain rounded-xl" />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // RENDER: KOREAN WORD CONTEXT (For Seonghun teaching Meline!)
+  // =========================================================================
+  if (targetType === 'ko_word' && koWordContext) {
+    const tier = getMasteryTierFromIntervalMs(koWordContext.intervalMs);
+    const isRecWord = recordingTarget === `inbox-word-${koWordContext.id}`;
+    const posLabel = POS_LABELS[koWordContext.pos]?.[lang] ?? '';
+
+    return (
+      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-2xl font-bold">{koWordContext.korean}</span>
+              {posLabel && (
+                <span className="px-2 py-0.5 rounded-full surface-2 text-[10px] font-semibold text-[var(--text-secondary)]">
+                  {posLabel}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 flex-wrap text-sm">
+              <span className="font-bold text-blue-400">{koWordContext.meaningRu}</span>
+              {koWordContext.russianPron && (
+                <span className="px-2 py-0.5 rounded-lg bg-[var(--bg-surface-2)] text-xs text-[var(--text-secondary)]">
+                  [{koWordContext.russianPron}]
+                </span>
+              )}
+              {koWordContext.meaningEn && (
+                <span className="text-xs text-[var(--text-muted)]">({koWordContext.meaningEn})</span>
+              )}
+            </div>
+          </div>
+
+          {koWordContext.intervalMs > 0 && (
+            <span
+              className="px-2.5 py-1 rounded-full text-[11px] font-bold"
+              style={{ backgroundColor: tier.bg, color: tier.color }}
+            >
+              Meline 기억 기간: {formatIntervalDuration(koWordContext.intervalMs, lang)} ({koWordContext.reps}회)
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => speakKorean(koWordContext.korean, 0.85)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl surface-2 text-xs font-semibold"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-blue-400" />
+            <span>한국어 TTS</span>
+          </button>
+
+          {koWordContext.teacherAudio && (
+            <button
+              type="button"
+              onClick={() => void playAudioDataUrl(koWordContext.teacherAudio!)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-500/15 text-blue-400 text-xs font-bold"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>내 녹음 듣기</span>
+            </button>
+          )}
+
+          {onToggleRecordWordAudio && (
+            <button
+              type="button"
+              onClick={() => onToggleRecordWordAudio(koWordContext.id)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
+                isRecWord ? 'bg-rose-500 text-white animate-pulse' : 'bg-blue-500 text-white'
+              }`}
+            >
+              {isRecWord ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              <span>{isRecWord ? '녹음 중지' : koWordContext.teacherAudio ? '발음 재녹음' : '이 단어 발음 녹음'}</span>
+            </button>
+          )}
+
+          {koWordContext.studentAudio && (
+            <button
+              type="button"
+              onClick={() => void playAudioDataUrl(koWordContext.studentAudio!)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-bold"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>
+                Meline 발음 듣기
+                {koWordContext.pronunciationScore !== undefined
+                  ? ` (${koWordContext.pronunciationScore}%)`
+                  : ''}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {(koWordContext.exampleKo || koWordContext.exampleRu) && (
+          <div className="rounded-xl p-3 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase text-[var(--text-muted)] flex items-center gap-1">
+                <BookOpen className="w-3 h-3 text-blue-400" />
+                <span>단어 카드 예시 문장</span>
+              </span>
+              {koWordContext.exampleKo && (
+                <button
+                  type="button"
+                  onClick={() => speakKorean(koWordContext.exampleKo, 0.85)}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--bg-surface)] text-[11px] font-semibold text-blue-400"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>예문 듣기</span>
+                </button>
+              )}
+            </div>
+            <div className="text-sm font-semibold">{koWordContext.exampleKo}</div>
+            <div className="text-xs text-[var(--text-secondary)]">{koWordContext.exampleRu}</div>
           </div>
         )}
       </div>

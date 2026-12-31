@@ -1,11 +1,14 @@
 import {
   db,
   DEFAULT_GRAMMAR_SUMMARY,
+  DEFAULT_KO_GRAMMAR_SUMMARY,
   type AppNotification,
   type CatchmindRound,
   type DailyActivity,
   type GrammarSummary,
   type HandwritingSubmission,
+  type KoreanGrammarSummary,
+  type KoreanVocabRecord,
   type LetterProgress,
   type MasteryStep,
   type SyncConfig,
@@ -13,6 +16,7 @@ import {
   type VocabRecord,
 } from '../db/database';
 import { CYRILLIC_ALPHABET } from '../data/alphabet';
+import { HANGUL_ALPHABET } from '../data/hangul';
 import type { Gender, PartOfSpeech } from '../data/vocabulary';
 import { createNewFsrsCard } from './fsrs';
 import { getCardIntervalMs } from './mastery';
@@ -105,10 +109,83 @@ export interface CatchmindPayload {
   rounds: CatchmindRound[];
 }
 
+export interface SyncedKoVocabSummary {
+  id: string;
+  deckId: string;
+  korean: string;
+  russianPron: string;
+  meaningRu: string;
+  meaningEn?: string;
+  pos?: PartOfSpeech;
+  note?: string;
+  exampleKo?: string;
+  exampleRu?: string;
+  addedBy?: 'builtin' | 'student' | 'teacher';
+  state: number;
+  reps: number;
+  lapses: number;
+  stability?: number;
+  intervalMs?: number;
+  due: string;
+  pronunciationReps?: number;
+  pronunciationIntervalMs?: number;
+  pronunciationScore?: number;
+  studentAudio?: string;
+}
+
+export interface KoStudentProgressPayload {
+  updatedAt: string;
+  dailyActivity: DailyActivity[];
+  letterProgress: LetterProgress[];
+  grammarSummary: KoreanGrammarSummary;
+  vocabProgress: SyncedKoVocabSummary[];
+}
+
+export interface KoTeacherCustomWord {
+  id: string;
+  deckId: string;
+  korean: string;
+  russianPron: string;
+  meaningRu: string;
+  meaningEn?: string;
+  pos: PartOfSpeech;
+  note?: string;
+  exampleKo: string;
+  exampleRu: string;
+  teacherAudio?: string;
+  createdAt: string;
+}
+
+export interface KoTeacherPackPayload {
+  updatedAt: string;
+  generalNote?: {
+    text: string;
+    updatedAt: string;
+  };
+  customWords: KoTeacherCustomWord[];
+  wordAudioOverrides: Record<string, { audioDataUrl: string; updatedAt: string }>;
+  letterAudio: Record<string, { audioDataUrl: string; updatedAt: string }>;
+  letterSpecimens?: Record<
+    string,
+    { imageDataUrl: string; comment?: string; updatedAt: string }
+  >;
+  handwritingReviews: Record<
+    string,
+    {
+      teacherComment: string;
+      teacherRating?: 'great' | 'good' | 'practice';
+      reviewedAt: string;
+    }
+  >;
+}
+
 export interface FullGistState {
   studentProgress: StudentProgressPayload;
   handwriting: HandwritingPayload;
   teacherPack: TeacherPackPayload;
+  koStudentProgress: KoStudentProgressPayload;
+  koHandwriting: HandwritingPayload;
+  koTeacherPack: KoTeacherPackPayload;
   conversations: ConversationsPayload;
   catchmind: CatchmindPayload;
 }
@@ -143,6 +220,23 @@ const EMPTY_CONVERSATIONS: ConversationsPayload = {
 const EMPTY_CATCHMIND: CatchmindPayload = {
   updatedAt: '',
   rounds: [],
+};
+
+const EMPTY_KO_STUDENT_PROGRESS: KoStudentProgressPayload = {
+  updatedAt: '',
+  dailyActivity: [],
+  letterProgress: [],
+  grammarSummary: DEFAULT_KO_GRAMMAR_SUMMARY,
+  vocabProgress: [],
+};
+
+const EMPTY_KO_TEACHER_PACK: KoTeacherPackPayload = {
+  updatedAt: '',
+  customWords: [],
+  wordAudioOverrides: {},
+  letterAudio: {},
+  letterSpecimens: {},
+  handwritingReviews: {},
 };
 
 function authHeaders(token: string): HeadersInit {
@@ -200,6 +294,15 @@ export async function createNewSyncGist(token: string): Promise<string> {
         'catchmind.json': {
           content: JSON.stringify({ ...EMPTY_CATCHMIND, updatedAt: now }, null, 2),
         },
+        'ko_student_progress.json': {
+          content: JSON.stringify({ ...EMPTY_KO_STUDENT_PROGRESS, updatedAt: now }, null, 2),
+        },
+        'ko_handwriting_submissions.json': {
+          content: JSON.stringify({ ...EMPTY_HANDWRITING, updatedAt: now }, null, 2),
+        },
+        'ko_teacher_pack.json': {
+          content: JSON.stringify({ ...EMPTY_KO_TEACHER_PACK, updatedAt: now }, null, 2),
+        },
       },
     }),
   });
@@ -230,15 +333,36 @@ export async function fetchFullGistState(config: SyncConfig): Promise<FullGistSt
     files: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
   };
 
-  const [studentProgress, handwriting, teacherPack, conversations, catchmind] = await Promise.all([
+  const [
+    studentProgress,
+    handwriting,
+    teacherPack,
+    koStudentProgress,
+    koHandwriting,
+    koTeacherPack,
+    conversations,
+    catchmind,
+  ] = await Promise.all([
     parseGistFile(gist.files, 'student_progress.json', EMPTY_STUDENT_PROGRESS),
     parseGistFile(gist.files, 'handwriting_submissions.json', EMPTY_HANDWRITING),
     parseGistFile(gist.files, 'teacher_pack.json', EMPTY_TEACHER_PACK),
+    parseGistFile(gist.files, 'ko_student_progress.json', EMPTY_KO_STUDENT_PROGRESS),
+    parseGistFile(gist.files, 'ko_handwriting_submissions.json', EMPTY_HANDWRITING),
+    parseGistFile(gist.files, 'ko_teacher_pack.json', EMPTY_KO_TEACHER_PACK),
     parseGistFile(gist.files, 'conversations.json', EMPTY_CONVERSATIONS),
     parseGistFile(gist.files, 'catchmind.json', EMPTY_CATCHMIND),
   ]);
 
-  return { studentProgress, handwriting, teacherPack, conversations, catchmind };
+  return {
+    studentProgress,
+    handwriting,
+    teacherPack,
+    koStudentProgress,
+    koHandwriting,
+    koTeacherPack,
+    conversations,
+    catchmind,
+  };
 }
 
 /**
@@ -446,17 +570,26 @@ export async function syncAsStudent(config: SyncConfig): Promise<{
       if (rm.author === 'teacher') {
         const previewText = rm.translations?.ko || rm.text || '🎙 음성 편지';
         const isDaily = rm.targetType === 'daily';
+        const isKoQuestion = rm.targetType === 'ko_letter' || rm.targetType === 'ko_word';
         await addNotifIfNew({
           id: `msg-${rm.id}`,
           type: 'feedback',
           titleKo: isDaily
-            ? '선생님이 일상 대화방에 새 메시지를 보냈어요'
-            : `선생님 편지 도착 (${rm.targetLabel || rm.targetId})`,
+            ? 'Meline이 일상 대화방에 메시지를 보냈어요'
+            : isKoQuestion
+              ? `Meline의 한국어 질문 (${rm.targetLabel || rm.targetId})`
+              : `Meline 편지 도착 (${rm.targetLabel || rm.targetId})`,
           titleRu: isDaily
-            ? 'Новое сообщение учителя в общем чате'
-            : `Письмо от учителя (${rm.targetLabel || rm.targetId})`,
+            ? 'Новое сообщение от Meline в общем чате'
+            : `Письмо от Meline (${rm.targetLabel || rm.targetId})`,
           body: previewText,
-          targetTab: isDaily ? 'dashboard' : rm.targetType === 'letter' ? 'alphabet' : 'vocab',
+          targetTab: isDaily
+            ? 'dashboard'
+            : isKoQuestion
+              ? 'teach'
+              : rm.targetType === 'letter'
+                ? 'alphabet'
+                : 'vocab',
           targetId: rm.targetId,
           createdAt: rm.createdAt,
           read: false,
@@ -697,6 +830,340 @@ export async function syncCatchmindToGist(
   }
 
   return merged;
+}
+
+/**
+ * Seonghun pushes his Korean-teaching pack (`ko_teacher_pack.json`) for Meline!
+ */
+export async function pushKoTeacherPackToGist(
+  config: SyncConfig,
+  pack: KoTeacherPackPayload
+): Promise<string> {
+  const updatedAt = new Date().toISOString();
+  const nextPack: KoTeacherPackPayload = { ...pack, updatedAt };
+
+  const res = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    method: 'PATCH',
+    headers: authHeaders(config.token),
+    body: JSON.stringify({
+      files: {
+        'ko_teacher_pack.json': { content: JSON.stringify(nextPack) },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`한국어 선생님 데이터 전송 실패 (${res.status})`);
+  }
+
+  const s = await db.settings.get('default');
+  if (s?.syncConfig) {
+    await db.settings.update('default', {
+      syncConfig: { ...s.syncConfig, lastSyncedAt: updatedAt },
+    });
+  }
+  return updatedAt;
+}
+
+/**
+ * Meline Sync (Korean Student + Russian Teacher):
+ * 1) Pulls `ko_teacher_pack.json` (Seonghun's Korean words, audio, Hangul specimens, feedback),
+ *    merges `conversations.json` and `catchmind.json`, creates notifications for Meline!
+ * 2) Pushes Meline's Korean study progress (`ko_student_progress.json`, `ko_handwriting_submissions.json`)
+ *    plus merged conversations and catchmind rounds.
+ */
+export async function syncAsMeline(config: SyncConfig): Promise<{
+  newNotifications: number;
+  syncedAt: string;
+}> {
+  const remote = await fetchFullGistState(config);
+  const koPack = remote.koTeacherPack;
+  let newNotifications = 0;
+
+  const existingNotifications = await db.notifications.toArray();
+  const notifIds = new Set(existingNotifications.map((n) => n.id));
+  const addNotifIfNew = async (notif: AppNotification) => {
+    if (notifIds.has(notif.id)) return;
+    notifIds.add(notif.id);
+    await db.notifications.put(notif);
+    newNotifications++;
+  };
+
+  // 1a. Merge Seonghun's custom Korean words
+  for (const kw of koPack.customWords ?? []) {
+    const existing = await db.koVocab.get(kw.id);
+    if (!existing) {
+      const rec: KoreanVocabRecord = {
+        id: kw.id,
+        deckId: kw.deckId || 'teacher',
+        korean: kw.korean,
+        russianPron: kw.russianPron || '',
+        meaningRu: kw.meaningRu,
+        meaningEn: kw.meaningEn,
+        pos: kw.pos || 'noun',
+        note: kw.note,
+        exampleKo: kw.exampleKo || kw.korean,
+        exampleRu: kw.exampleRu || kw.meaningRu,
+        isCustom: true,
+        addedBy: 'teacher',
+        teacherAudio: kw.teacherAudio,
+        updatedAt: kw.createdAt,
+        card: createNewFsrsCard(new Date()),
+      };
+      await db.koVocab.put(rec);
+      await addNotifIfNew({
+        id: `ko-word-${kw.id}`,
+        type: 'word',
+        titleKo: `성훈이 새 한국어 단어를 추가했어요: ${kw.korean}`,
+        titleRu: `Сонхун добавил корейское слово: ${kw.korean}`,
+        body: `${kw.meaningRu}${kw.teacherAudio ? ' (🎙 Озвучка)' : ''}`,
+        targetTab: 'vocab',
+        targetId: kw.id,
+        createdAt: kw.createdAt || new Date().toISOString(),
+        read: false,
+      });
+    } else if (kw.teacherAudio && kw.teacherAudio !== existing.teacherAudio) {
+      await db.koVocab.update(kw.id, { teacherAudio: kw.teacherAudio });
+    }
+  }
+
+  // 1b. Merge Seonghun's Korean word audio overrides
+  for (const [wordId, info] of Object.entries(koPack.wordAudioOverrides ?? {})) {
+    const existing = await db.koVocab.get(wordId);
+    if (existing && info.audioDataUrl && existing.teacherAudio !== info.audioDataUrl) {
+      await db.koVocab.update(wordId, {
+        teacherAudio: info.audioDataUrl,
+        updatedAt: info.updatedAt,
+      });
+      await addNotifIfNew({
+        id: `ko-audio-${wordId}-${info.updatedAt}`,
+        type: 'audio',
+        titleKo: `한국어 발음 도착: ${existing.korean}`,
+        titleRu: `Сонхун озвучил слово: ${existing.korean}`,
+        body: existing.meaningRu,
+        targetTab: 'vocab',
+        targetId: wordId,
+        createdAt: info.updatedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 1c. Merge Seonghun's Hangul audio & handwritten specimens
+  for (const [letterId, info] of Object.entries(koPack.letterAudio ?? {})) {
+    const existing = await db.koTeacherLetterAudio.get(letterId);
+    if (!existing || existing.updatedAt !== info.updatedAt) {
+      await db.koTeacherLetterAudio.put({
+        letterId,
+        audioDataUrl: info.audioDataUrl,
+        updatedAt: info.updatedAt,
+      });
+    }
+  }
+
+  for (const [letterId, spec] of Object.entries(koPack.letterSpecimens ?? {})) {
+    const existing = await db.koTeacherLetterSpecimens.get(letterId);
+    if (!existing || existing.updatedAt !== spec.updatedAt) {
+      await db.koTeacherLetterSpecimens.put({
+        letterId,
+        imageDataUrl: spec.imageDataUrl,
+        comment: spec.comment,
+        updatedAt: spec.updatedAt,
+      });
+      const letterObj = HANGUL_ALPHABET.find((l) => l.id === letterId);
+      const label = letterObj ? letterObj.char : letterId;
+      await addNotifIfNew({
+        id: `ko-spec-${letterId}-${spec.updatedAt}`,
+        type: 'feedback',
+        titleKo: `성훈이 한글 본보기(${label})를 써줬어요!`,
+        titleRu: `Сонхун написал образец хангыля: ${label}`,
+        body: spec.comment || label,
+        targetTab: 'alphabet',
+        targetId: letterId,
+        createdAt: spec.updatedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 1d. Merge Seonghun's Hangul handwriting reviews
+  for (const [subId, rev] of Object.entries(koPack.handwritingReviews ?? {})) {
+    const existing = await db.koHandwritingSubmissions.get(subId);
+    if (existing && existing.reviewedAt !== rev.reviewedAt) {
+      await db.koHandwritingSubmissions.update(subId, {
+        teacherComment: rev.teacherComment,
+        teacherRating: rev.teacherRating,
+        reviewedAt: rev.reviewedAt,
+      });
+    }
+  }
+
+  // 1e. Merge Seonghun's general cheer note to Meline
+  if (koPack.generalNote?.text) {
+    const currentSettings = await db.settings.get('default');
+    if (currentSettings && currentSettings.seonghunGeneralNoteAt !== koPack.generalNote.updatedAt) {
+      await db.settings.update('default', {
+        seonghunGeneralNote: koPack.generalNote.text,
+        seonghunGeneralNoteAt: koPack.generalNote.updatedAt,
+      });
+      await addNotifIfNew({
+        id: `sh-note-${koPack.generalNote.updatedAt}`,
+        type: 'feedback',
+        titleKo: '성훈이 새 응원 메시지를 보냈어요',
+        titleRu: 'Новое сообщение от Сонхуна',
+        body: koPack.generalNote.text,
+        targetTab: 'dashboard',
+        createdAt: koPack.generalNote.updatedAt,
+        read: false,
+      });
+    }
+  }
+
+  // 1f. Union-merge Conversations
+  const localMessages = await db.threadMessages.toArray();
+  const mergedMap = new Map<string, ThreadMessage>();
+  for (const m of localMessages) mergedMap.set(m.id, m);
+
+  for (const rm of remote.conversations.messages ?? []) {
+    const existing = mergedMap.get(rm.id);
+    if (!existing) {
+      mergedMap.set(rm.id, rm);
+      await db.threadMessages.put(rm);
+      if (rm.author === 'student') {
+        const previewText = rm.translations?.ru || rm.text || '🎙 Голосовое письмо';
+        const isDaily = rm.targetType === 'daily';
+        const isRuQuestion = rm.targetType === 'letter' || rm.targetType === 'word';
+        await addNotifIfNew({
+          id: `m-msg-${rm.id}`,
+          type: 'feedback',
+          titleKo: isDaily
+            ? '성훈이 일상 대화방에 메시지를 보냈어요'
+            : `성훈 편지 도착 (${rm.targetLabel || rm.targetId})`,
+          titleRu: isDaily
+            ? 'Сонхун написал в общий чат'
+            : isRuQuestion
+              ? `Вопрос от Сонхуна (${rm.targetLabel || rm.targetId})`
+              : `Письмо от Сонхуна (${rm.targetLabel || rm.targetId})`,
+          body: previewText,
+          targetTab: isDaily
+            ? 'dashboard'
+            : isRuQuestion
+              ? 'teach'
+              : rm.targetType === 'ko_letter'
+                ? 'alphabet'
+                : 'vocab',
+          targetId: rm.targetId,
+          createdAt: rm.createdAt,
+          read: false,
+        });
+      }
+    } else if (
+      (rm.updatedAt && (!existing.updatedAt || rm.updatedAt > existing.updatedAt)) ||
+      (rm.text && !existing.text) ||
+      (rm.translations && !existing.translations)
+    ) {
+      mergedMap.set(rm.id, rm);
+      await db.threadMessages.put(rm);
+    }
+  }
+
+  const mergedMessages = Array.from(mergedMap.values()).sort((a, b) =>
+    a.createdAt.localeCompare(b.createdAt)
+  );
+
+  // 1g. Union-merge Catchmind Rounds
+  const localRounds = await db.catchmindRounds.toArray();
+  const mergedRounds = mergeCatchmindRounds(localRounds, remote.catchmind.rounds ?? []);
+  const localRoundIds = new Set(localRounds.map((r) => r.id));
+  for (const r of mergedRounds) {
+    await db.catchmindRounds.put(r);
+    if (!localRoundIds.has(r.id) && r.drawer === 'student' && r.status === 'guessing') {
+      await addNotifIfNew({
+        id: `m-cm-${r.id}`,
+        type: 'feedback',
+        titleKo: '🎨 성훈이 캐치마인드 새 그림을 그렸어요!',
+        titleRu: '🎨 Сонхун нарисовал новое слово в Крокодиле!',
+        body: 'Угадайте рисунок на главной странице!',
+        targetTab: 'dashboard',
+        targetId: r.id,
+        createdAt: r.createdAt,
+        read: false,
+      });
+    }
+  }
+
+  // 2. Push Meline's Korean study progress + Hangul handwriting + merged Conversations & Catchmind
+  const [koVocab, koLetterProgress, koDailyActivity, koGrammarSummary, koSubmissions] =
+    await Promise.all([
+      db.koVocab.toArray(),
+      db.koLetterProgress.toArray(),
+      db.koDailyActivity.toArray(),
+      db.koGrammarSummary.get('summary'),
+      db.koHandwritingSubmissions.orderBy('createdAt').reverse().limit(40).toArray(),
+    ]);
+
+  const syncedAt = new Date().toISOString();
+  const koProgressPayload: KoStudentProgressPayload = {
+    updatedAt: syncedAt,
+    dailyActivity: koDailyActivity,
+    letterProgress: koLetterProgress,
+    grammarSummary: koGrammarSummary ?? DEFAULT_KO_GRAMMAR_SUMMARY,
+    vocabProgress: koVocab.map((v) => ({
+      id: v.id,
+      deckId: v.deckId,
+      korean: v.korean,
+      russianPron: v.russianPron,
+      meaningRu: v.meaningRu,
+      meaningEn: v.meaningEn,
+      pos: v.pos,
+      note: v.note,
+      exampleKo: v.exampleKo,
+      exampleRu: v.exampleRu,
+      addedBy: v.addedBy,
+      state: v.card.state,
+      reps: v.card.reps,
+      lapses: v.card.lapses,
+      stability: v.card.stability,
+      intervalMs: getCardIntervalMs(v.card),
+      due: v.card.due instanceof Date ? v.card.due.toISOString() : String(v.card.due),
+      pronunciationReps: v.pronunciationCard?.reps ?? 0,
+      pronunciationIntervalMs: getCardIntervalMs(v.pronunciationCard),
+      pronunciationScore: v.pronunciationScore,
+      studentAudio: v.studentAudio,
+    })),
+  };
+
+  const patchRes = await fetch(`${GITHUB_API}/${config.gistId.trim()}`, {
+    method: 'PATCH',
+    headers: authHeaders(config.token),
+    body: JSON.stringify({
+      files: {
+        'ko_student_progress.json': { content: JSON.stringify(koProgressPayload) },
+        'ko_handwriting_submissions.json': {
+          content: JSON.stringify({ updatedAt: syncedAt, submissions: koSubmissions }),
+        },
+        'conversations.json': {
+          content: JSON.stringify({ updatedAt: syncedAt, messages: mergedMessages }),
+        },
+        'catchmind.json': {
+          content: JSON.stringify({ updatedAt: syncedAt, rounds: mergedRounds.slice(0, 40) }),
+        },
+      },
+    }),
+  });
+
+  if (!patchRes.ok) {
+    throw new Error(`Meline 학습 기록 동기화 실패 (${patchRes.status})`);
+  }
+
+  const s = await db.settings.get('default');
+  if (s?.syncConfig) {
+    await db.settings.update('default', {
+      syncConfig: { ...s.syncConfig, lastSyncedAt: syncedAt },
+    });
+  }
+
+  return { newNotifications, syncedAt };
 }
 
 /**

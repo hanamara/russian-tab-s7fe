@@ -43,7 +43,7 @@ interface LetterThreadPanelProps {
   inline?: boolean;
   /** Optional rich context card (alphabet handwriting / word example & audio) rendered above messages */
   contextSlot?: React.ReactNode;
-  targetType: 'letter' | 'word' | 'daily';
+  targetType: 'letter' | 'word' | 'ko_letter' | 'ko_word' | 'daily';
   targetId: string;
   targetLabel: string;
   authorRole: 'student' | 'teacher';
@@ -550,13 +550,7 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
                     : 'bg-blue-500/20 text-blue-400'
                 }`}
               >
-                {isTeacher
-                  ? uiLang === 'ru'
-                    ? '👩‍🏫 Учитель'
-                    : '👩‍🏫 선생님'
-                  : uiLang === 'ru'
-                    ? '🎓 Ученик'
-                    : '🎓 학생'}
+                {isTeacher ? '🌸 Meline' : '💙 성훈'}
               </span>
               <span className="px-1.5 py-0.5 rounded surface-2 text-[10px] text-[var(--text-secondary)]">
                 {LANG_META[origLang].flag} {uiLang === 'ru' ? 'Оригинал' : '원문'}
@@ -811,8 +805,8 @@ export const LetterThreadPanel: React.FC<LetterThreadPanelProps> = ({
             <h2 className="font-bold text-sm lg:text-base truncate">
               {targetType === 'daily'
                 ? uiLang === 'ru'
-                  ? '☕ Наш свободный чат (повседневное общение)'
-                  : '☕ 우리 둘의 일상 대화방'
+                  ? '☕ Чат Сонхун & Meline (обо всём)'
+                  : '☕ 성훈 & Meline 일상 대화방'
                 : uiLang === 'ru'
                   ? `Письма и вопросы: ${targetLabel}`
                   : `편지 · 질문 대화: ${targetLabel}`}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { GraduationCap, Languages, Link2, Sparkles, UserCheck } from 'lucide-react';
-import { t, type AppLanguage } from '../i18n/translations';
+import { Languages, Link2, Sparkles } from 'lucide-react';
+import { type AppLanguage } from '../i18n/translations';
 import { decodeTeacherInvite } from '../lib/gistSync';
 import type { SyncConfig } from '../db/database';
 
@@ -8,23 +8,23 @@ interface RoleGateProps {
   language: AppLanguage;
   onChangeLanguage: (lang: AppLanguage) => void;
   pendingInvite: { gistId: string; token: string } | null;
-  onChooseStudent: () => void;
-  onChooseTeacher: (syncConfig?: SyncConfig, preferredLang?: AppLanguage) => void;
+  onChooseSeonghun: () => void;
+  onChooseMeline: (syncConfig?: SyncConfig, preferredLang?: AppLanguage) => void;
 }
 
 export const RoleGate: React.FC<RoleGateProps> = ({
   language,
   onChangeLanguage,
   pendingInvite,
-  onChooseStudent,
-  onChooseTeacher,
+  onChooseSeonghun,
+  onChooseMeline,
 }) => {
   const [inviteInput, setInviteInput] = useState('');
   const [inviteError, setInviteError] = useState<string | null>(null);
 
-  const handleEnterTeacher = () => {
+  const handleEnterMeline = () => {
     if (pendingInvite) {
-      onChooseTeacher(
+      onChooseMeline(
         {
           gistId: pendingInvite.gistId,
           token: pendingInvite.token,
@@ -37,7 +37,6 @@ export const RoleGate: React.FC<RoleGateProps> = ({
 
     const trimmed = inviteInput.trim();
     if (trimmed) {
-      // Allow pasting either the full invite URL or just the encoded code
       let code = trimmed;
       try {
         if (trimmed.includes('invite=')) {
@@ -45,18 +44,18 @@ export const RoleGate: React.FC<RoleGateProps> = ({
           code = url.searchParams.get('invite') ?? trimmed;
         }
       } catch {
-        // treat as raw code
+        // raw code
       }
       const decoded = decodeTeacherInvite(code);
       if (!decoded) {
         setInviteError(
           language === 'ru'
-            ? 'Неверный код приглашения. Проверьте ссылку от ученика.'
+            ? 'Неверный код приглашения. Проверьте ссылку от Сонхуна.'
             : '올바른 초대 코드(또는 링크)가 아닙니다. 다시 확인해 주세요.'
         );
         return;
       }
-      onChooseTeacher(
+      onChooseMeline(
         {
           gistId: decoded.gistId,
           token: decoded.token,
@@ -67,7 +66,7 @@ export const RoleGate: React.FC<RoleGateProps> = ({
       return;
     }
 
-    onChooseTeacher(undefined, language);
+    onChooseMeline(undefined, language);
   };
 
   return (
@@ -79,9 +78,11 @@ export const RoleGate: React.FC<RoleGateProps> = ({
             Я
           </div>
           <div>
-            <div className="font-bold text-base">Кириллица Studio</div>
+            <div className="font-bold text-base">성훈 & Meline Studio</div>
             <div className="text-xs text-[var(--text-secondary)]">
-              {t(language, 'appSubtitle')}
+              {language === 'ru'
+                ? 'Русский 🇷🇺 ↔ Корейский 🇰🇷 · Студия для двоих'
+                : '러시아어 🇷🇺 ↔ 한국어 🇰🇷 · 둘만의 언어 교환 스튜디오'}
             </div>
           </div>
         </div>
@@ -113,10 +114,14 @@ export const RoleGate: React.FC<RoleGateProps> = ({
       <div className="w-full max-w-4xl space-y-6">
         <div className="text-center space-y-2">
           <h1 className="text-2xl lg:text-3xl font-bold tracking-tight">
-            {t(language, 'welcomeTitle')}
+            {language === 'ru'
+              ? 'Привет! Кто сегодня заходит?'
+              : '환영합니다! 누구로 시작할까요?'}
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            {t(language, 'welcomeDesc')}
+            {language === 'ru'
+              ? 'Выбор запомнится автоматически — сменить профиль можно в любой момент в Настройках.'
+              : '한 번 선택하면 다음부터 바로 열립니다. (설정에서 언제든 성훈 ↔ Meline 전환 가능)'}
           </p>
         </div>
 
@@ -124,59 +129,67 @@ export const RoleGate: React.FC<RoleGateProps> = ({
           <div className="rounded-2xl p-4 bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-between gap-3 text-sm">
             <div className="flex items-center gap-2.5 text-emerald-300">
               <Sparkles className="w-5 h-5 shrink-0" />
-              <span>{t(language, 'inviteDetected')}</span>
+              <span>
+                {language === 'ru'
+                  ? 'Обнаружена ссылка-приглашение от Сонхуна! Нажмите, чтобы войти как Meline.'
+                  : '초대 코드가 감지되었습니다! Meline 프로필로 바로 연결할 수 있어요.'}
+              </span>
             </div>
             <button
               type="button"
-              onClick={handleEnterTeacher}
+              onClick={handleEnterMeline}
               className="px-4 py-2 rounded-xl bg-emerald-500 text-white font-semibold text-xs shrink-0"
             >
-              {t(language, 'teacherModeBtn')} →
+              Meline →
             </button>
           </div>
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Student Mode Card */}
+          {/* Seonghun Card */}
           <div className="surface rounded-3xl p-6 lg:p-8 flex flex-col justify-between gap-6 hover:border-[var(--accent)] transition">
             <div className="space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-blue-500/15 text-blue-400 flex items-center justify-center">
-                <GraduationCap className="w-8 h-8" />
+              <div className="w-14 h-14 rounded-2xl bg-blue-500 text-white flex items-center justify-center text-2xl font-bold shadow-sm">
+                성
               </div>
               <div>
-                <h2 className="text-xl font-bold">{t(language, 'studentModeTitle')}</h2>
-                <p className="text-xs text-[var(--accent)] font-medium mt-0.5">
-                  Student Mode · Режим ученика
+                <h2 className="text-2xl font-bold">성훈</h2>
+                <p className="text-xs text-[var(--accent)] font-semibold mt-0.5">
+                  🇷🇺 러시아어 공부 · 🇰🇷 한국어 선생님
                 </p>
               </div>
               <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-                {t(language, 'studentModeSub')}
+                {language === 'ru'
+                  ? 'Учить русский язык (прописи, Anki, произношение, падежи) и помогать Meline с корейским!'
+                  : '키릴 필기체·Anki 단어·발음·문법으로 러시아어를 배우고, Meline의 한국어 공부도 도와줘요!'}
               </p>
             </div>
 
             <button
               type="button"
-              onClick={onChooseStudent}
+              onClick={onChooseSeonghun}
               className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-white font-bold text-sm hover:opacity-95 active:scale-[0.99] transition"
             >
-              {t(language, 'studentModeBtn')}
+              {language === 'ru' ? 'Войти как Сонхун (성훈)' : '성훈으로 시작하기'}
             </button>
           </div>
 
-          {/* Teacher Mode Card */}
+          {/* Meline Card */}
           <div className="surface rounded-3xl p-6 lg:p-8 flex flex-col justify-between gap-5 hover:border-emerald-400 transition">
             <div className="space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
-                <UserCheck className="w-8 h-8" />
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500 text-white flex items-center justify-center text-2xl font-bold shadow-sm">
+                M
               </div>
               <div>
-                <h2 className="text-xl font-bold">{t(language, 'teacherModeTitle')}</h2>
-                <p className="text-xs text-emerald-400 font-medium mt-0.5">
-                  Teacher Mode · Режим учителя (RU / EN)
+                <h2 className="text-2xl font-bold">Meline</h2>
+                <p className="text-xs text-emerald-400 font-semibold mt-0.5">
+                  🇰🇷 Корейский (ученик) · 🇷🇺 Русский (учитель)
                 </p>
               </div>
               <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-                {t(language, 'teacherModeSub')}
+                {language === 'ru'
+                  ? 'Учить корейский язык (хангыль, Anki, произношение, грамматика) и помогать Сонхуну с русским!'
+                  : '한글·Anki 단어·발음·문법으로 한국어를 배우고, 성훈의 러시아어 공부도 도와줘요!'}
               </p>
 
               {!pendingInvite && (
@@ -185,8 +198,8 @@ export const RoleGate: React.FC<RoleGateProps> = ({
                     <Link2 className="w-3.5 h-3.5" />
                     <span>
                       {language === 'ru'
-                        ? 'Код или ссылка-приглашение от ученика (необязательно)'
-                        : '학생 초대 링크/코드가 있다면 붙여넣기 (선택)'}
+                        ? 'Ссылка-приглашение от Сонхуна (необязательно)'
+                        : '초대 링크/코드가 있다면 붙여넣기 (선택)'}
                     </span>
                   </label>
                   <input
@@ -208,10 +221,10 @@ export const RoleGate: React.FC<RoleGateProps> = ({
 
             <button
               type="button"
-              onClick={handleEnterTeacher}
+              onClick={handleEnterMeline}
               className="w-full py-3.5 rounded-2xl bg-emerald-500 text-white font-bold text-sm hover:opacity-95 active:scale-[0.99] transition"
             >
-              {t(language, 'teacherModeBtn')}
+              {language === 'ru' ? 'Войти как Meline' : 'Meline으로 시작하기'}
             </button>
           </div>
         </div>

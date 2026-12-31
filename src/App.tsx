@@ -13,7 +13,7 @@ import {
   type SyncConfig,
   type UserRole,
 } from './db/database';
-import { decodeTeacherInvite, syncAsStudent } from './lib/gistSync';
+import { decodeTeacherInvite, syncAsMeline, syncAsStudent } from './lib/gistSync';
 import {
   applyPwaUpdate,
   initPwaAutoUpdate,
@@ -30,8 +30,12 @@ import { AlphabetLab } from './pages/AlphabetLab';
 import { VocabStudy } from './pages/VocabStudy';
 import { PronunciationStudy } from './pages/PronunciationStudy';
 import { GrammarDrill } from './pages/GrammarDrill';
+import { KoreanAlphabetLab } from './pages/KoreanAlphabetLab';
+import { KoreanVocabStudy } from './pages/KoreanVocabStudy';
+import { KoreanPronunciationStudy } from './pages/KoreanPronunciationStudy';
+import { KoreanGrammarDrill } from './pages/KoreanGrammarDrill';
+import { PartnerTeacherHub } from './pages/PartnerTeacherHub';
 import { Settings } from './pages/Settings';
-import { TeacherDashboard } from './pages/TeacherDashboard';
 import type { AppLanguage } from './i18n/translations';
 
 const THEME_META_COLOR = {
@@ -50,7 +54,7 @@ export function App() {
     null
   );
 
-  // Instant React + localStorage mirror for role & language so mode switching NEVER lags or stalls
+  // Instant React + localStorage mirror for profile (성훈/Meline) & language
   const [roleState, setRoleState] = useState<UserRole>(() => readCachedRole() ?? 'unset');
   const [langState, setLangState] = useState<AppLanguage>(() => readCachedLanguage() ?? 'ko');
 
@@ -77,7 +81,6 @@ export function App() {
 
     void initializeDatabase().then(async () => {
       const stored = await db.settings.get('default');
-      // Sync localStorage cache with DB on first boot if cache wasn't set yet
       const cachedRole = readCachedRole();
       const cachedLang = readCachedLanguage();
       if (cachedRole) {
@@ -108,19 +111,32 @@ export function App() {
   }, []);
 
   const dbSettings = useLiveQuery(() => db.settings.get('default'), []) ?? DEFAULT_SETTINGS;
-  // Always use instant roleState & langState as source of truth for UI rendering
   const settings: AppSettings = {
     ...dbSettings,
     role: roleState,
     language: langState,
   };
+  const isMeline = roleState === 'teacher';
 
+  // Russian learning data (Seonghun)
   const vocab = useLiveQuery(() => db.vocab.toArray(), []) ?? [];
   const letterProgress = useLiveQuery(() => db.letterProgress.toArray(), []) ?? [];
   const dailyActivities = useLiveQuery(() => db.dailyActivity.toArray(), []) ?? [];
   const handwritingSubmissions = useLiveQuery(() => db.handwritingSubmissions.toArray(), []) ?? [];
   const teacherLetterAudios = useLiveQuery(() => db.teacherLetterAudio.toArray(), []) ?? [];
   const teacherLetterSpecimens = useLiveQuery(() => db.teacherLetterSpecimens.toArray(), []) ?? [];
+
+  // Korean learning data (Meline)
+  const koVocab = useLiveQuery(() => db.koVocab.toArray(), []) ?? [];
+  const koLetterProgress = useLiveQuery(() => db.koLetterProgress.toArray(), []) ?? [];
+  const koDailyActivities = useLiveQuery(() => db.koDailyActivity.toArray(), []) ?? [];
+  const koHandwritingSubmissions =
+    useLiveQuery(() => db.koHandwritingSubmissions.toArray(), []) ?? [];
+  const koTeacherLetterAudios = useLiveQuery(() => db.koTeacherLetterAudio.toArray(), []) ?? [];
+  const koTeacherLetterSpecimens =
+    useLiveQuery(() => db.koTeacherLetterSpecimens.toArray(), []) ?? [];
+
+  // Shared 2-person data
   const threadMessages = useLiveQuery(() => db.threadMessages.toArray(), []) ?? [];
   const catchmindRounds = useLiveQuery(() => db.catchmindRounds.toArray(), []) ?? [];
   const notifications = useLiveQuery(() => db.notifications.toArray(), []) ?? [];
@@ -134,13 +150,10 @@ export function App() {
   }, [settings.theme]);
 
   const handleUpdateSettings = useCallback(async (patch: Partial<AppSettings>) => {
-    // Update React state & localStorage synchronously first for instant mode/language switches
     if (patch.role !== undefined) {
       setRoleState(patch.role);
       writeCachedRole(patch.role);
-      if (patch.role === 'student') {
-        setActiveTab('dashboard');
-      }
+      setActiveTab('dashboard');
     }
     if (patch.language !== undefined) {
       setLangState(patch.language);
@@ -151,46 +164,56 @@ export function App() {
       const latest = (await db.settings.get('default')) ?? DEFAULT_SETTINGS;
       await db.settings.put({ ...latest, ...patch, id: 'default' });
     } catch {
-      // Even if IndexedDB is transiently busy, localStorage + React state already switched cleanly
+      // localStorage + React state already switched cleanly
     }
   }, []);
 
-  const runStudentSync = useCallback(async () => {
+  const runActiveSync = useCallback(async () => {
     const latest = await db.settings.get('default');
     if (!latest?.syncConfig?.gistId || !latest?.syncConfig?.token) return;
     setSyncing(true);
     try {
-      await syncAsStudent(latest.syncConfig);
+      if (roleState === 'teacher') {
+        await syncAsMeline(latest.syncConfig);
+      } else {
+        await syncAsStudent(latest.syncConfig);
+      }
     } catch {
       // Offline or transient network error
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [roleState]);
 
-  const scheduleStudentSync = useCallback(() => {
+  const scheduleActiveSync = useCallback(() => {
     if (!settings.syncConfig?.gistId || !settings.syncConfig?.autoSync) return;
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => {
-      void runStudentSync();
+      void runActiveSync();
     }, 2500);
-  }, [settings.syncConfig, runStudentSync]);
+  }, [settings.syncConfig, runActiveSync]);
 
   useEffect(() => {
-    if (!ready || roleState !== 'student' || !settings.syncConfig?.gistId) return;
-    void runStudentSync();
+    if (!ready || roleState === 'unset' || !settings.syncConfig?.gistId) return;
+    void runActiveSync();
 
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        void runStudentSync();
+        void runActiveSync();
       }
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [ready, roleState, settings.syncConfig?.gistId, runStudentSync]);
+  }, [ready, roleState, settings.syncConfig?.gistId, runActiveSync]);
 
   const unreadNotifications = notifications.filter((n) => !n.read).length;
-  const dueCount = vocab.filter((v) => isCardDue(v.card)).length;
+  const dueCount = isMeline
+    ? koVocab.filter((v) => isCardDue(v.card)).length
+    : vocab.filter((v) => isCardDue(v.card)).length;
+
+  const teachBadgeCount = isMeline
+    ? handwritingSubmissions.filter((h) => !h.teacherComment).length
+    : koHandwritingSubmissions.filter((h) => !h.teacherComment).length;
 
   const handleMarkAllRead = async () => {
     const unread = notifications.filter((n) => !n.read);
@@ -206,23 +229,23 @@ export function App() {
   if (!ready) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-secondary)] text-sm">
-        Кириллица Studio...
+        성훈 & Meline Studio...
       </div>
     );
   }
 
-  // First-visit Role Selector (only when role === 'unset' or opened via invite link)
+  // First-visit Profile Selector (only when role === 'unset' or opened via invite link)
   if (roleState === 'unset' || pendingInvite) {
     return (
       <RoleGate
         language={langState}
         onChangeLanguage={(lang) => void handleUpdateSettings({ language: lang })}
         pendingInvite={pendingInvite}
-        onChooseStudent={() => {
+        onChooseSeonghun={() => {
           setPendingInvite(null);
           void handleUpdateSettings({ role: 'student' });
         }}
-        onChooseTeacher={(syncCfg?: SyncConfig, preferredLang?: AppLanguage) => {
+        onChooseMeline={(syncCfg?: SyncConfig, preferredLang?: AppLanguage) => {
           setPendingInvite(null);
           void handleUpdateSettings({
             role: 'teacher',
@@ -234,17 +257,7 @@ export function App() {
     );
   }
 
-  // Teacher Mode Portal
-  if (roleState === 'teacher') {
-    return (
-      <TeacherDashboard
-        settings={settings}
-        onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
-      />
-    );
-  }
-
-  // Student Mode
+  // Unified Cozy Left-Sidebar Studio for BOTH 성훈 and Meline!
   return (
     <>
       <Layout
@@ -256,16 +269,22 @@ export function App() {
         onOpenNotifications={() => setNotificationsOpen(true)}
         unreadNotifications={unreadNotifications}
         syncing={syncing}
-        onSyncNow={() => void runStudentSync()}
+        onSyncNow={() => void runActiveSync()}
         pwaState={pwaState}
         onApplyUpdate={() => void applyPwaUpdate()}
         dueCount={dueCount}
+        teachBadgeCount={teachBadgeCount}
       >
         {activeTab === 'dashboard' && (
           <Dashboard
             vocab={vocab}
             letterProgress={letterProgress}
             dailyActivities={dailyActivities}
+            handwritingSubmissions={handwritingSubmissions}
+            koVocab={koVocab}
+            koLetterProgress={koLetterProgress}
+            koDailyActivities={koDailyActivities}
+            koHandwritingSubmissions={koHandwritingSubmissions}
             threadMessages={threadMessages}
             catchmindRounds={catchmindRounds}
             settings={settings}
@@ -273,47 +292,96 @@ export function App() {
             onOpenNotifications={() => setNotificationsOpen(true)}
             onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
             onNavigate={setActiveTab}
-            onTriggerSync={scheduleStudentSync}
+            onTriggerSync={scheduleActiveSync}
           />
         )}
-        {activeTab === 'alphabet' && (
-          <AlphabetLab
-            letterProgress={letterProgress}
-            teacherLetterAudios={teacherLetterAudios}
-            teacherLetterSpecimens={teacherLetterSpecimens}
-            handwritingSubmissions={handwritingSubmissions}
-            threadMessages={threadMessages}
+
+        {activeTab === 'alphabet' &&
+          (isMeline ? (
+            <KoreanAlphabetLab
+              letterProgress={koLetterProgress}
+              teacherLetterAudios={koTeacherLetterAudios}
+              teacherLetterSpecimens={koTeacherLetterSpecimens}
+              handwritingSubmissions={koHandwritingSubmissions}
+              threadMessages={threadMessages}
+              settings={settings}
+              onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ) : (
+            <AlphabetLab
+              letterProgress={letterProgress}
+              teacherLetterAudios={teacherLetterAudios}
+              teacherLetterSpecimens={teacherLetterSpecimens}
+              handwritingSubmissions={handwritingSubmissions}
+              threadMessages={threadMessages}
+              settings={settings}
+              onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ))}
+
+        {activeTab === 'vocab' &&
+          (isMeline ? (
+            <KoreanVocabStudy
+              vocab={koVocab}
+              threadMessages={threadMessages}
+              settings={settings}
+              onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ) : (
+            <VocabStudy
+              vocab={vocab}
+              threadMessages={threadMessages}
+              settings={settings}
+              onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ))}
+
+        {activeTab === 'pronunciation' &&
+          (isMeline ? (
+            <KoreanPronunciationStudy
+              vocab={koVocab}
+              threadMessages={threadMessages}
+              settings={settings}
+              onGoToVocab={() => setActiveTab('vocab')}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ) : (
+            <PronunciationStudy
+              vocab={vocab}
+              threadMessages={threadMessages}
+              settings={settings}
+              onGoToVocab={() => setActiveTab('vocab')}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ))}
+
+        {activeTab === 'grammar' &&
+          (isMeline ? (
+            <KoreanGrammarDrill
+              settings={settings}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ) : (
+            <GrammarDrill
+              settings={settings}
+              onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+              onOpenCheatSheet={() => setCheatSheetOpen(true)}
+              onTriggerSync={scheduleActiveSync}
+            />
+          ))}
+
+        {activeTab === 'teach' && (
+          <PartnerTeacherHub
+            teachLang={isMeline ? 'ru' : 'ko'}
             settings={settings}
             onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
-            onTriggerSync={scheduleStudentSync}
           />
         )}
-        {activeTab === 'vocab' && (
-          <VocabStudy
-            vocab={vocab}
-            threadMessages={threadMessages}
-            settings={settings}
-            onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
-            onTriggerSync={scheduleStudentSync}
-          />
-        )}
-        {activeTab === 'pronunciation' && (
-          <PronunciationStudy
-            vocab={vocab}
-            threadMessages={threadMessages}
-            settings={settings}
-            onGoToVocab={() => setActiveTab('vocab')}
-            onTriggerSync={scheduleStudentSync}
-          />
-        )}
-        {activeTab === 'grammar' && (
-          <GrammarDrill
-            settings={settings}
-            onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
-            onOpenCheatSheet={() => setCheatSheetOpen(true)}
-            onTriggerSync={scheduleStudentSync}
-          />
-        )}
+
         {activeTab === 'settings' && (
           <Settings
             settings={settings}
@@ -321,7 +389,7 @@ export function App() {
             pwaState={pwaState}
             onApplyUpdate={() => void applyPwaUpdate()}
             syncing={syncing}
-            onSyncNow={runStudentSync}
+            onSyncNow={runActiveSync}
           />
         )}
       </Layout>
