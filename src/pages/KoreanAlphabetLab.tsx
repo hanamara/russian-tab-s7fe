@@ -26,6 +26,7 @@ import {
   type ThreadMessage,
 } from '../db/database';
 import { playAudioDataUrl } from '../lib/audio';
+import { useDeviceInputProfile } from '../lib/device';
 import { speakKorean } from '../lib/tts';
 import { LetterThreadPanel } from '../components/LetterThreadPanel';
 import { SPenCanvas, type SPenCanvasHandle } from '../components/SPenCanvas';
@@ -53,6 +54,7 @@ export const KoreanAlphabetLab: React.FC<KoreanAlphabetLabProps> = ({
 }) => {
   const lang = settings.language;
   const canvasRef = useRef<SPenCanvasHandle>(null);
+  const { hasPenExperience } = useDeviceInputProfile();
 
   const [mode, setMode] = useState<'practice' | 'quiz'>('practice');
   const [stageFilter, setStageFilter] = useState<HangulStage | 'all'>('basic-vowels');
@@ -260,9 +262,9 @@ export const KoreanAlphabetLab: React.FC<KoreanAlphabetLabProps> = ({
       </div>
 
       {mode === 'practice' ? (
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+        <div className={`flex-1 min-h-0 grid grid-cols-1 ${hasPenExperience ? 'lg:grid-cols-12' : ''} gap-3.5`}>
           {/* LEFT PANE */}
-          <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
+          <div className={`${hasPenExperience ? 'lg:col-span-5' : 'max-w-xl mx-auto w-full'} flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5`}>
             {/* Letter Strip */}
             <div className="surface rounded-2xl p-3">
               <div className="flex flex-wrap gap-1.5">
@@ -446,7 +448,8 @@ export const KoreanAlphabetLab: React.FC<KoreanAlphabetLabProps> = ({
             </div>
           </div>
 
-          {/* RIGHT PANE: Writing Canvas + Unified Complete Button */}
+          {/* RIGHT PANE: Writing Canvas (Hidden automatically on POCO C51 / S21 without pen; auto-opens on XPPen Deco mini7!) */}
+          {hasPenExperience ? (
           <div className="lg:col-span-7 flex flex-col gap-3 min-h-0">
             <div className="flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1 surface p-1 rounded-xl">
@@ -496,7 +499,7 @@ export const KoreanAlphabetLab: React.FC<KoreanAlphabetLabProps> = ({
                 resetKey={`${currentLetter.id}-${traceTarget}`}
                 placeholderHint={
                   lang === 'ru'
-                    ? `Напишите «${ghostText}» здесь (мышкой, пальцем или стилусом)`
+                    ? `Напишите «${ghostText}» пером XPPen / мышкой`
                     : `여기에 「${ghostText}」를 써보세요`
                 }
               />
@@ -515,6 +518,30 @@ export const KoreanAlphabetLab: React.FC<KoreanAlphabetLabProps> = ({
               </span>
             </button>
           </div>
+          ) : (
+            <div className="max-w-xl mx-auto w-full space-y-2 shrink-0">
+              {savedToast && (
+                <div className="text-center text-xs font-bold text-emerald-400">{savedToast}</div>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleCompleteAndSave()}
+                className="w-full py-3.5 rounded-2xl bg-emerald-500 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                <span>
+                  {lang === 'ru'
+                    ? 'Изучено · Следующая буква →'
+                    : '학습 완료 · 다음 글자로 →'}
+                </span>
+              </button>
+              <p className="text-[11px] text-center text-[var(--text-muted)]">
+                {lang === 'ru'
+                  ? '📱 Смартфон без пера: поле прописи скрыто. Подключите XPPen Deco mini7 (OTG) — холст откроется автоматически!'
+                  : '📱 스마트폰 모드: 쓰기 패드를 숨겼어요. XPPen Deco mini7을 연결하면 자동으로 열립니다!'}
+              </p>
+            </div>
+          )}
         </div>
       ) : (
         /* QUIZ MODE */

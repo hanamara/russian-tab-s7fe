@@ -14,6 +14,7 @@ import {
   type DrillCategory,
 } from '../data/grammar';
 import { recordActivity, recordGrammarAttempt, type AppSettings } from '../db/database';
+import { useDeviceInputProfile } from '../lib/device';
 import { normalizeRussianInput, stripStress } from '../lib/stress';
 import { speakRussian } from '../lib/tts';
 import { GenderBadge, RussianText } from '../components/RussianText';
@@ -33,6 +34,7 @@ export const GrammarDrill: React.FC<GrammarDrillProps> = ({
   onTriggerSync,
 }) => {
   const lang = settings.language;
+  const { hasPenExperience } = useDeviceInputProfile();
   const [category, setCategory] = useState<DrillCategory>('gender');
   const [levelFilter, setLevelFilter] = useState<'basic' | 'advanced'>('basic');
   const [index, setIndex] = useState(0);
@@ -538,28 +540,30 @@ export const GrammarDrill: React.FC<GrammarDrillProps> = ({
           )}
         </div>
 
-        {/* RIGHT PANE (6/12): S Pen Practice */}
-        <div className="lg:col-span-6 flex flex-col gap-2 min-h-[260px]">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-[var(--text-secondary)]">
-              ✍️ S펜 필기장 (정답 확인 후 따라 써보세요)
-            </span>
+        {/* RIGHT PANE: Pen Scratchpad (Hidden automatically on phones without a stylus!) */}
+        {hasPenExperience && (
+          <div className="lg:col-span-6 flex flex-col gap-2 min-h-[260px]">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                ✍️ 펜 필기장 (정답 확인 후 따라 써보세요)
+              </span>
+            </div>
+            <div className="flex-1 min-h-0">
+              <SPenCanvas
+                ghostText={canvasGhost}
+                ghostCursive
+                ghostFontSize={76}
+                spenOnlyMode={settings.spenOnlyMode}
+                onToggleSpenOnly={(v) => onUpdateSettings({ spenOnlyMode: v })}
+                showGuides={settings.showPropisiGuides}
+                onToggleGuides={(v) => onUpdateSettings({ showPropisiGuides: v })}
+                ghostOpacity={0.2}
+                resetKey={`${category}-${levelFilter}-${index}`}
+                compact
+              />
+            </div>
           </div>
-          <div className="flex-1 min-h-0">
-            <SPenCanvas
-              ghostText={canvasGhost}
-              ghostCursive
-              ghostFontSize={76}
-              spenOnlyMode={settings.spenOnlyMode}
-              onToggleSpenOnly={(v) => onUpdateSettings({ spenOnlyMode: v })}
-              showGuides={settings.showPropisiGuides}
-              onToggleGuides={(v) => onUpdateSettings({ showPropisiGuides: v })}
-              ghostOpacity={0.2}
-              resetKey={`${category}-${levelFilter}-${index}`}
-              compact
-            />
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

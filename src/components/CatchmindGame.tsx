@@ -21,6 +21,7 @@ import {
 } from '../data/catchmindWords';
 import { db, recordActivity, type CatchmindRound } from '../db/database';
 import type { AppLanguage } from '../i18n/translations';
+import { useDeviceInputProfile } from '../lib/device';
 import { stripStress } from '../lib/stress';
 import { translateToTriLanguages } from '../lib/translate';
 import { speakRussian } from '../lib/tts';
@@ -61,6 +62,7 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
   onRoundSaved,
 }) => {
   const canvasRef = useRef<SPenCanvasHandle>(null);
+  const { hasPenExperience } = useDeviceInputProfile();
 
   const sortedRounds = useMemo(
     () => [...rounds].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -889,18 +891,27 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={startDrawingMode}
-              className="w-full py-3 rounded-xl bg-amber-500 text-white font-bold text-sm hover:opacity-95 transition flex items-center justify-center gap-2"
-            >
-              <Palette className="w-4 h-4" />
-              <span>
+            {hasPenExperience ? (
+              <button
+                type="button"
+                onClick={startDrawingMode}
+                className="w-full py-3 rounded-xl bg-amber-500 text-white font-bold text-sm hover:opacity-95 transition flex items-center justify-center gap-2"
+              >
+                <Palette className="w-4 h-4" />
+                <span>
+                  {uiLang === 'ru'
+                    ? '🎨 Теперь моя очередь! Нарисовать следующее слово →'
+                    : '🎨 이제 내 차례! 다음 문제 그려서 출제하기 →'}
+                </span>
+              </button>
+            ) : (
+              <div className="rounded-xl p-3 surface-2 text-center text-xs text-[var(--text-secondary)]">
+                🖊️{' '}
                 {uiLang === 'ru'
-                  ? '🎨 Теперь моя очередь! Нарисовать следующее слово →'
-                  : '🎨 이제 내 차례! 다음 문제 그려서 출제하기 →'}
-              </span>
-            </button>
+                  ? 'Рисование доступно на планшете, ПК или при подключении XPPen Deco mini7 (OTG)!'
+                  : '그림 그리기는 태블릿(S펜) 또는 XPPen Deco mini7 연결 시 자동으로 열립니다!'}
+              </div>
+            )}
           </div>
         ) : (
           /* =============================================================== */
@@ -910,30 +921,40 @@ export const CatchmindGame: React.FC<CatchmindGameProps> = ({
             <div className="text-4xl">🎨🇷🇺</div>
             <div className="space-y-1">
               <div className="font-bold text-sm">
-                {nextDrawer === role
+                {!hasPenExperience
                   ? uiLang === 'ru'
-                    ? 'Ваша очередь рисовать слово!'
-                    : '이번에는 내가 그림을 그릴 차례예요!'
-                  : uiLang === 'ru'
-                    ? 'Можно нарисовать новое слово в любое время!'
-                    : '아직 진행 중인 문제가 없어요 — 먼저 그려서 내볼까요?'}
+                    ? 'Ждём рисунок от партнёра!'
+                    : '상대방이 그려줄 그림을 기다리고 있어요!'
+                  : nextDrawer === role
+                    ? uiLang === 'ru'
+                      ? 'Ваша очередь рисовать слово!'
+                      : '이번에는 내가 그림을 그릴 차례예요!'
+                    : uiLang === 'ru'
+                      ? 'Можно нарисовать новое слово в любое время!'
+                      : '아직 진행 중인 문제가 없어요 — 먼저 그려서 내볼까요?'}
               </div>
               <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
-                {uiLang === 'ru'
-                  ? 'Нарисуйте русское слово на холсте — партнёр угадает, а затем оба увидят перевод на 🇷🇺 и 🇰🇷 с произношением!'
-                  : 'S펜으로 러시아어 단어를 그려 보내면 상대방이 맞추고, 풀고 나면 러시아어·한국어·발음·예문까지 함께 배워요!'}
+                {!hasPenExperience
+                  ? uiLang === 'ru'
+                    ? 'На смартфоне без пера можно угадывать рисунки и повторять слова. Подключите XPPen Deco mini7 (OTG) или откройте на ПК/планшете, чтобы рисовать!'
+                    : '펜 없는 폰에서는 상대방 그림 맞추기와 단어 복습이 깔끔하게 동작해요. 태블릿(S펜)이나 XPPen Deco mini7을 연결하면 그리기 버튼이 자동으로 나타납니다!'
+                  : uiLang === 'ru'
+                    ? 'Нарисуйте русское слово на холсте — партнёр угадает, а затем оба увидят перевод на 🇷🇺 и 🇰🇷 с произношением!'
+                    : '펜으로 러시아어 단어를 그려 보내면 상대방이 맞추고, 풀고 나면 러시아어·한국어·발음·예문까지 함께 배워요!'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={startDrawingMode}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-amber-500 text-white text-sm font-bold hover:opacity-95 transition shadow-sm"
-            >
-              <Palette className="w-4 h-4" />
-              <span>
-                {uiLang === 'ru' ? 'Нарисовать новое слово' : '새 문제 그리기 시작!'}
-              </span>
-            </button>
+            {hasPenExperience && (
+              <button
+                type="button"
+                onClick={startDrawingMode}
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-amber-500 text-white text-sm font-bold hover:opacity-95 transition shadow-sm"
+              >
+                <Palette className="w-4 h-4" />
+                <span>
+                  {uiLang === 'ru' ? 'Нарисовать новое слово' : '새 문제 그리기 시작!'}
+                </span>
+              </button>
+            )}
           </div>
         )}
 

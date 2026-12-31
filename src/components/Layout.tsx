@@ -73,36 +73,39 @@ export const Layout: React.FC<LayoutProps> = ({
   const navItems: {
     id: NavTab;
     label: string;
+    mobileLabel: string;
     icon: React.ComponentType<{ className?: string }>;
     highlight?: boolean;
   }[] = isMeline
     ? [
-        { id: 'dashboard', label: lang === 'ru' ? 'Главная' : '홈', icon: Home },
-        { id: 'alphabet', label: lang === 'ru' ? 'Хангыль' : '한글', icon: PenTool },
-        { id: 'vocab', label: lang === 'ru' ? 'Слова KO' : '한국어', icon: BookMarked },
-        { id: 'pronunciation', label: lang === 'ru' ? 'Озвучка' : '발음', icon: Mic },
-        { id: 'grammar', label: lang === 'ru' ? 'Грамм.' : '문법', icon: GraduationCap },
+        { id: 'dashboard', label: lang === 'ru' ? 'Главная' : '홈', mobileLabel: lang === 'ru' ? 'Дом' : '홈', icon: Home },
+        { id: 'alphabet', label: lang === 'ru' ? 'Хангыль' : '한글', mobileLabel: lang === 'ru' ? 'Ханг.' : '한글', icon: PenTool },
+        { id: 'vocab', label: lang === 'ru' ? 'Слова KO' : '한국어', mobileLabel: lang === 'ru' ? 'Слова' : '단어', icon: BookMarked },
+        { id: 'pronunciation', label: lang === 'ru' ? 'Озвучка' : '발음', mobileLabel: lang === 'ru' ? 'Голос' : '발음', icon: Mic },
+        { id: 'grammar', label: lang === 'ru' ? 'Грамм.' : '문법', mobileLabel: lang === 'ru' ? 'Грам.' : '문법', icon: GraduationCap },
         {
           id: 'teach',
           label: lang === 'ru' ? 'Сонхун' : '성훈 관리',
+          mobileLabel: lang === 'ru' ? 'Сонх.' : '성훈',
           icon: UserCheck,
           highlight: true,
         },
-        { id: 'settings', label: lang === 'ru' ? 'Настр.' : '설정', icon: Settings },
+        { id: 'settings', label: lang === 'ru' ? 'Настр.' : '설정', mobileLabel: lang === 'ru' ? 'Настр' : '설정', icon: Settings },
       ]
     : [
-        { id: 'dashboard', label: t(lang, 'navHome'), icon: Home },
-        { id: 'alphabet', label: t(lang, 'navAlphabet'), icon: PenTool },
-        { id: 'vocab', label: t(lang, 'navVocab'), icon: BookMarked },
-        { id: 'pronunciation', label: t(lang, 'navPronunciation'), icon: Mic },
-        { id: 'grammar', label: t(lang, 'navGrammar'), icon: GraduationCap },
+        { id: 'dashboard', label: t(lang, 'navHome'), mobileLabel: lang === 'ru' ? 'Дом' : '홈', icon: Home },
+        { id: 'alphabet', label: t(lang, 'navAlphabet'), mobileLabel: lang === 'ru' ? 'АБВ' : '글자', icon: PenTool },
+        { id: 'vocab', label: t(lang, 'navVocab'), mobileLabel: lang === 'ru' ? 'Слова' : '단어', icon: BookMarked },
+        { id: 'pronunciation', label: t(lang, 'navPronunciation'), mobileLabel: lang === 'ru' ? 'Голос' : '발음', icon: Mic },
+        { id: 'grammar', label: t(lang, 'navGrammar'), mobileLabel: lang === 'ru' ? 'Грам.' : '문법', icon: GraduationCap },
         {
           id: 'teach',
           label: 'Meline',
+          mobileLabel: 'Meline',
           icon: UserCheck,
           highlight: true,
         },
-        { id: 'settings', label: t(lang, 'navSettings'), icon: Settings },
+        { id: 'settings', label: t(lang, 'navSettings'), mobileLabel: lang === 'ru' ? 'Настр' : '설정', icon: Settings },
       ];
 
   const themeLabel =
@@ -339,8 +342,8 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>
       </main>
 
-      {/* Portrait Bottom Navigation */}
-      <nav className="flex md:hidden items-center justify-around py-1.5 px-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0 overflow-x-auto">
+      {/* Portrait Bottom Navigation (Grid-7 tuned for 360px phones like POCO C51 & Galaxy S21) */}
+      <nav className="grid grid-cols-7 md:hidden py-1.5 px-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -349,19 +352,26 @@ export const Layout: React.FC<LayoutProps> = ({
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`relative flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] shrink-0 ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[9.5px] min-w-0 ${
                 active
                   ? isMeline
-                    ? 'text-emerald-400 font-semibold'
-                    : 'text-[var(--accent)] font-semibold'
-                  : 'text-[var(--text-secondary)]'
+                    ? 'text-emerald-400 font-bold bg-emerald-500/10'
+                    : 'text-[var(--accent)] font-bold bg-[var(--accent-soft)]'
+                  : item.highlight
+                    ? 'text-amber-400'
+                    : 'text-[var(--text-secondary)]'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              <span>{item.label}</span>
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-full px-0.5 leading-tight">{item.mobileLabel}</span>
               {item.id === 'vocab' && dueCount > 0 && (
-                <span className="absolute top-0 right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
-                  {dueCount > 99 ? '99+' : dueCount}
+                <span className="absolute top-0 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-rose-500 text-white text-[8px] font-bold flex items-center justify-center">
+                  {dueCount > 99 ? '99' : dueCount}
+                </span>
+              )}
+              {item.id === 'teach' && teachBadgeCount > 0 && (
+                <span className="absolute top-0 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-white text-[8px] font-bold flex items-center justify-center">
+                  {teachBadgeCount > 9 ? '9+' : teachBadgeCount}
                 </span>
               )}
             </button>

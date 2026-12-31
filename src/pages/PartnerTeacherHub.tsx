@@ -29,6 +29,7 @@ import {
   type ThreadMessage,
 } from '../db/database';
 import { playAudioDataUrl, startVoiceRecording, type ActiveRecorder } from '../lib/audio';
+import { useDeviceInputProfile } from '../lib/device';
 import { createNewFsrsCard } from '../lib/fsrs';
 import {
   fetchFullGistState,
@@ -68,6 +69,7 @@ export const PartnerTeacherHub: React.FC<PartnerTeacherHubProps> = ({
   onUpdateSettings,
 }) => {
   const lang = settings.language;
+  const { hasPenExperience } = useDeviceInputProfile();
   const isTeachingKo = teachLang === 'ko';
   const partnerName = isTeachingKo ? 'Meline' : lang === 'ru' ? 'Сонхун' : '성훈';
   const authorRole: 'student' | 'teacher' = isTeachingKo ? 'student' : 'teacher';
@@ -1391,6 +1393,7 @@ export const PartnerTeacherHub: React.FC<PartnerTeacherHubProps> = ({
       {/* SECTION 3: HANDWRITING SPECIMEN COMPOSER + PARTNER REVIEW */}
       {section === 'handwriting' && (
         <div className="space-y-6">
+          {hasPenExperience ? (
           <div className="surface rounded-2xl p-5 space-y-4">
             <div>
               <h2 className="font-bold text-base">
@@ -1514,6 +1517,14 @@ export const PartnerTeacherHub: React.FC<PartnerTeacherHubProps> = ({
               );
             })()}
           </div>
+          ) : (
+            <div className="surface rounded-2xl p-4 text-xs text-[var(--text-secondary)]">
+              📱{' '}
+              {lang === 'ru'
+                ? 'На смартфоне без пера рисование образца скрыто — проверяйте прописи ниже! При подключении XPPen Deco mini7 или на планшете поле появится автоматически.'
+                : '펜이 없는 스마트폰에서는 본보기 쓰기 패드를 숨겼어요. 아래에서 제출된 필기를 편하게 첨삭해 주세요! (탭 S7 FE · XPPen 연결 시 자동 표시)'}
+            </div>
+          )}
 
           {/* Partner Submitted Handwriting Gallery */}
           <div className="space-y-3">

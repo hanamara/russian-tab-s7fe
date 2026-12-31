@@ -23,6 +23,7 @@ import {
   buildTeacherInviteUrl,
   createNewSyncGist,
 } from '../lib/gistSync';
+import { useDeviceInputProfile } from '../lib/device';
 import { checkForPwaUpdate, type PwaUpdateState } from '../lib/pwa';
 import { getTtsStatus, speakRussian, type TtsStatus } from '../lib/tts';
 import { SPenCanvas } from '../components/SPenCanvas';
@@ -45,6 +46,7 @@ export const Settings: React.FC<SettingsProps> = ({
   onSyncNow,
 }) => {
   const lang = settings.language;
+  const { hasPenExperience } = useDeviceInputProfile();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [ttsStatus, setTtsStatus] = useState<TtsStatus>(() => getTtsStatus());
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
@@ -526,27 +528,43 @@ export const Settings: React.FC<SettingsProps> = ({
         </div>
       </div>
 
-      {/* 5. S Pen Hardware Diagnostic Pad */}
-      <div className="surface rounded-2xl p-5 space-y-3">
-        <div>
-          <h2 className="font-bold text-base">✍️ 갤럭시탭 S7 FE S펜 테스트 패드</h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            손바닥을 화면에 올려둔 채 S펜으로 써보고, S펜 좌측 버튼을 누른 채 호버/드래그하여 지우개 전환과 지우개 영역 원 표시를 확인해 보세요.
-          </p>
+      {/* 5. Stylus Hardware Diagnostic Pad (Tab S7 FE S Pen & XPPen Deco mini7 — hidden on pen-less phones!) */}
+      {hasPenExperience ? (
+        <div className="surface rounded-2xl p-5 space-y-3">
+          <div>
+            <h2 className="font-bold text-base">
+              ✍️{' '}
+              {lang === 'ru'
+                ? 'Тест стилуса (XPPen Deco mini7 / Galaxy Tab S Pen)'
+                : '펜 테스트 패드 (갤럭시탭 S7 FE S펜 · XPPen Deco mini7)'}
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {lang === 'ru'
+                ? 'Проверьте нажим пера, боковую кнопку ластика и горячие клавиши XPPen (Ctrl+Z — отмена, E — ластик, B — перо, [ / ] — размер).'
+                : '필압 감지, 펜 측면 지우개 버튼(영역 원 표시), XPPen Deco mini7 단축키(Ctrl+Z 실행취소 · E 지우개 · B 펜 · [ / ] 크기)를 바로 테스트해 보세요.'}
+            </p>
+          </div>
+          <div className="h-[260px]">
+            <SPenCanvas
+              ghostText="Привет · 안녕"
+              ghostCursive={false}
+              ghostFontSize={68}
+              spenOnlyMode={settings.role === 'student' ? settings.spenOnlyMode : false}
+              onToggleSpenOnly={(v) => onUpdateSettings({ spenOnlyMode: v })}
+              showGuides={false}
+              drawingMode
+              ghostOpacity={0.18}
+            />
+          </div>
         </div>
-        <div className="h-[260px]">
-          <SPenCanvas
-            ghostText="Привет, S Pen!"
-            ghostCursive
-            ghostFontSize={72}
-            spenOnlyMode={settings.spenOnlyMode}
-            onToggleSpenOnly={(v) => onUpdateSettings({ spenOnlyMode: v })}
-            showGuides={settings.showPropisiGuides}
-            onToggleGuides={(v) => onUpdateSettings({ showPropisiGuides: v })}
-            ghostOpacity={0.18}
-          />
+      ) : (
+        <div className="surface rounded-2xl p-4 text-xs text-[var(--text-secondary)]">
+          📱{' '}
+          {lang === 'ru'
+            ? 'Обнаружен смартфон без пера (POCO C51 / Galaxy S21): поля рукописного ввода скрыты для удобства. При подключении XPPen Deco mini7 по OTG они откроются автоматически!'
+            : '펜이 없는 스마트폰(Galaxy S21 · POCO C51)으로 감지되어 필기 패드를 자동으로 숨겼습니다. XPPen Deco mini7을 OTG로 연결하면 펜을 대는 순간 자동으로 열립니다!'}
         </div>
-      </div>
+      )}
     </div>
   );
 };

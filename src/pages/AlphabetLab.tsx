@@ -30,6 +30,7 @@ import type {
 import { db, recordActivity } from '../db/database';
 import { t } from '../i18n/translations';
 import { playAudioDataUrl } from '../lib/audio';
+import { useDeviceInputProfile } from '../lib/device';
 import { speakRussian } from '../lib/tts';
 import { stripStress } from '../lib/stress';
 import { LetterThreadPanel } from '../components/LetterThreadPanel';
@@ -59,6 +60,7 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
 }) => {
   const lang = settings.language;
   const canvasRef = useRef<SPenCanvasHandle>(null);
+  const { hasPenExperience } = useDeviceInputProfile();
 
   const [mode, setMode] = useState<'practice' | 'quiz'>('practice');
   const [stageFilter, setStageFilter] = useState<AlphabetStage | 'all'>('same');
@@ -284,9 +286,9 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
       </div>
 
       {mode === 'practice' ? (
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          {/* LEFT PANE (5/12): Clean Letter Strip + Essential Info */}
-          <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
+        <div className={`flex-1 min-h-0 grid grid-cols-1 ${hasPenExperience ? 'lg:grid-cols-12' : ''} gap-3.5`}>
+          {/* LEFT PANE: Clean Letter Strip + Essential Info (expands full width on phones without stylus!) */}
+          <div className={`${hasPenExperience ? 'lg:col-span-5' : 'max-w-xl mx-auto w-full'} flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5`}>
             {/* Letter Strip with Clear Checkmarks */}
             <div className="surface rounded-2xl p-3">
               <div className="flex flex-wrap gap-1.5">
@@ -490,7 +492,8 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
             </div>
           </div>
 
-          {/* RIGHT PANE (7/12): S Pen Propisi Canvas + ONE Unified Submit/Done Button */}
+          {/* RIGHT PANE: Pen Propisi Canvas (Hidden automatically on phones like S21 / POCO C51 without a stylus!) */}
+          {hasPenExperience ? (
           <div className="lg:col-span-7 flex flex-col gap-2.5 min-h-[340px]">
             <div className="flex items-center justify-between px-1">
               <div className="flex items-center gap-1.5">
@@ -523,8 +526,8 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
                     ? `Написано штрихов: ${currentStrokeCount}`
                     : `${currentStrokeCount}획 작성 중 · 다 쓰면 아래 완료 버튼!`
                   : lang === 'ru'
-                    ? 'Обведите по образцу с S Pen'
-                    : '애니메이션을 보고 S펜으로 따라 써보세요'}
+                    ? 'Обведите по образцу стилусом (S Pen / XPPen)'
+                    : '애니메이션을 보고 펜으로 따라 써보세요'}
               </span>
             </div>
 
@@ -570,6 +573,27 @@ export const AlphabetLab: React.FC<AlphabetLabProps> = ({
               </button>
             </div>
           </div>
+          ) : (
+            <div className="max-w-xl mx-auto w-full space-y-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleCompleteAndSave()}
+                className="w-full py-3.5 px-5 rounded-2xl bg-emerald-500 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                <span>
+                  {lang === 'ru'
+                    ? 'Изучено · Следующая буква →'
+                    : '학습 완료 · 다음 글자로 →'}
+                </span>
+              </button>
+              <p className="text-[11px] text-center text-[var(--text-muted)]">
+                {lang === 'ru'
+                  ? '📱 Режим смартфона: поле письма скрыто (подключите XPPen или откройте на планшете для письма)'
+                  : '📱 스마트폰 모드: 펜이 없어 쓰기 패드를 숨겼어요 (탭 S7 FE · XPPen 연결 시 자동 표시)'}
+              </p>
+            </div>
+          )}
         </div>
       ) : (
         /* Quiz Mode */

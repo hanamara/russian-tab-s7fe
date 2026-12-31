@@ -225,7 +225,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
 
@@ -246,7 +246,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.round(rect.width * dpr);
       canvas.height = Math.round(rect.height * dpr);
       canvas.style.width = `${rect.width}px`;
@@ -319,7 +319,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
 
     const typeLabel =
       e.pointerType === 'pen'
-        ? `S펜 · 필압 ${Math.round(pt.pressure * 100)}%${sideBtn ? ' · 사이드버튼 지우개' : ''}`
+        ? `펜 (S펜·XPPen) · 필압 ${Math.round(pt.pressure * 100)}%${sideBtn ? ' · 사이드버튼 지우개' : ''}`
         : e.pointerType === 'mouse'
           ? isEraser
             ? '마우스 · 지우개'
@@ -345,7 +345,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
         updateEraserRing(shouldShowEraser, pt.x, pt.y, eraserDiameter);
 
         if (e.pointerType === 'pen' && sideBtn) {
-          setLastPointerInfo('S펜 호버 · 사이드버튼 지우개 준비됨');
+          setLastPointerInfo('펜 호버 · 사이드버튼 지우개 준비됨');
         }
       }
       return;
@@ -394,7 +394,7 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
 
     if (e.pointerType === 'pen') {
       setLastPointerInfo(
-        `S펜 · 필압 ${Math.round((e.pressure || 0.5) * 100)}%${
+        `펜 (S펜·XPPen) · 필압 ${Math.round((e.pressure || 0.5) * 100)}%${
           sideBtn ? ' · 사이드버튼 지우개' : nowErasing ? ' · 지우개' : ''
         }`
       );
@@ -436,12 +436,58 @@ export const SPenCanvas = forwardRef<SPenCanvasHandle, SPenCanvasProps>(({
     updateEraserRing(false);
   };
 
-  const handleUndo = () => {
+  const handleUndo = useCallback(() => {
     if (strokesRef.current.length === 0) return;
     strokesRef.current = strokesRef.current.slice(0, -1);
     setStrokeCount(strokesRef.current.length);
     redrawAll();
-  };
+  }, [redrawAll]);
+
+  // XPPen Deco mini7 8 physical Express Keys & desktop shortcut support:
+  // Ctrl/Cmd+Z (Undo), E (Eraser), B/P (Pen), [ / ] (Brush or Eraser size)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 'z') {
+        e.preventDefault();
+        handleUndo();
+        setLastPointerInfo('단축키 (XPPen) · 실행 취소');
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (key === 'e') {
+          setTool('eraser');
+          setLastPointerInfo('단축키 (XPPen) · 지우개 모드');
+        } else if (key === 'b' || key === 'p') {
+          setTool('pen');
+          setLastPointerInfo('단축키 (XPPen) · 펜 모드');
+        } else if (key === '[') {
+          if (tool === 'eraser') {
+            setEraserDiameter((d) => Math.max(16, d - 10));
+          } else {
+            setPenWidth((w) => Math.max(2, Number((w - 1.5).toFixed(1))));
+          }
+        } else if (key === ']') {
+          if (tool === 'eraser') {
+            setEraserDiameter((d) => Math.min(64, d + 10));
+          } else {
+            setPenWidth((w) => Math.min(10, Number((w + 1.5).toFixed(1))));
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, tool]);
 
   const handleClear = () => {
     strokesRef.current = [];
